@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-LAUNCHER_VERSION = "1.2.2"
+LAUNCHER_VERSION = "1.3.0"
 LFG_MAGIC = b"GEMLFG\x01"
 LFG_KEY = hashlib.sha256(b"GrapeScript-GEM-Engine-LFG-v2-Key").digest()
 EXPECTED_LICENSE = b"Wheely Remasterd by GrapeScript Corporation, Powered By GEM Engine"
@@ -154,6 +154,28 @@ class LauncherApp:
                 padx=8,
                 pady=3,
             ).pack(side="left", padx=(0, 8))
+
+        # Mode switcher: Legacy SWF vs Flash Ultra
+        self.engine_mode = tk.StringVar(value="legacy_swf")
+        mode_frame = tk.Frame(badges, bg="#111827")
+        mode_frame.pack(side="right")
+        for val, text in (("legacy_swf", "Legacy SWF"), ("flash_ultra", "Flash Ultra")):
+            tk.Radiobutton(
+                mode_frame,
+                text=text,
+                value=val,
+                variable=self.engine_mode,
+                indicatoron=False,
+                font=("Segoe UI", 8, "bold"),
+                bg="#1e293b",
+                fg="#94a3b8",
+                selectcolor="#0284c7",
+                activebackground="#334155",
+                activeforeground="#f8fafc",
+                relief="flat",
+                padx=10,
+                pady=3,
+            ).pack(side="left", padx=(4, 0))
 
         # Status line
         self.status_var = tk.StringVar(value="Инициализация...")
@@ -335,7 +357,8 @@ class LauncherApp:
     def launch_game(self) -> None:
         if not self.engine_path or not self.swf_path:
             return
-        self.log(f"[launch] exec: {self.engine_path.name} {self.swf_path.name}")
+        mode = self.engine_mode.get()
+        self.log(f"[launch] mode={mode} | exec: {self.engine_path.name} {self.swf_path.name}")
         try:
             subprocess.Popen([str(self.engine_path), str(self.swf_path)], cwd=str(APP_DIR))
         except Exception as exc:
