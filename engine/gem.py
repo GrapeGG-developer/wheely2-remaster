@@ -92,7 +92,11 @@ def main() -> None:
 
     print(f"[GEM] License v2 HMAC-SHA256 OK ({lfg})")
     print(f"[GEM] Launching {target}")
-    subprocess.run([str(core), str(target)], check=False)
+    for backend in ("vulkan", "dx12", "gl"):
+        res = subprocess.run([str(core), "--graphics", backend, str(target)], check=False)
+        if res.returncode == 0:
+            break
+        print(f"[GEM] Backend '{backend}' exited with code {res.returncode}, trying fallback...")
 
 
 if __name__ == "__main__":
