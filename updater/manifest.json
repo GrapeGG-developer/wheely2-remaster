@@ -1,0 +1,17 @@
+{
+  "channel": "stable",
+  "updated_at": "2026-12-28T00:00:00Z",
+  "engine": {
+    "version": "0.1.0",
+    "platform": "windows-x86_64",
+    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/latest/download/wheely2-engine-win64.zip",
+    "sha256": ""
+  },
+  "game": {
+    "version": "0.1.0",
+    "format": "w2r",
+    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/latest/download/wheely2-0.1.0.w2r",
+    "sha256": ""
+  },
+  "notes": "Initial Wheely 2 Remaster structure (.w2r + GitHub Releases auto-updater)"
+}
