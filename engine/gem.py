@@ -92,7 +92,7 @@ def main() -> None:
 
     print(f"[GEM] License v2 HMAC-SHA256 OK ({lfg})")
     print(f"[GEM] Launching {target}")
-    subprocess.Popen([str(core), str(target)])
+    subprocess.run([str(core), str(target)], check=False)
 
 
 if __name__ == "__main__":
