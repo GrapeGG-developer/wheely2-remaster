@@ -29,6 +29,7 @@ game.flash
   "title": "Wheely 2 Remastered",
   "version": "1.0.0",
   "entry": "core/game.swf",
+  "compat_mode": "legacy_swf",
   "display": {
     "width": 640,
     "height": 480,

@@ -11,7 +11,7 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def convert(swf_path: Path, out_path: Path, title: str, version: str, fps: int, width: int, height: int) -> None:
+def convert(swf_path: Path, out_path: Path, title: str, version: str, fps: int, width: int, height: int, compat_mode: str = "legacy_swf") -> None:
     swf_data = swf_path.read_bytes()
     manifest = {
         "format": "flash",
@@ -22,6 +22,7 @@ def convert(swf_path: Path, out_path: Path, title: str, version: str, fps: int, 
         "title": title,
         "version": version,
         "entry": "core/game.swf",
+        "compat_mode": compat_mode,
         "display": {
             "width": width,
             "height": height,
@@ -55,8 +56,9 @@ def main() -> None:
     p.add_argument("--fps", type=int, default=60)
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
+    p.add_argument("--compat", choices=("legacy_swf", "nextgen"), default="legacy_swf")
     args = p.parse_args()
-    convert(args.swf, args.out, args.title, args.version, args.fps, args.width, args.height)
+    convert(args.swf, args.out, args.title, args.version, args.fps, args.width, args.height, args.compat)
 
 
 if __name__ == "__main__":
