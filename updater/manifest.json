@@ -11,7 +11,7 @@
     "version": "0.1.0",
     "format": "w2r",
     "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/latest/download/wheely2-0.1.0.w2r",
-    "sha256": ""
+    "sha256": "e7eb753cf89e176062e57dbe948736788b40c06b523de87e65e83067da2d717b"
   },
   "notes": "Initial Wheely 2 Remaster structure (.w2r + GitHub Releases auto-updater)"
 }
