@@ -1,0 +1,18 @@
+{
+  "id": "wheely2-remastered-clean",
+  "name": "Wheely 2 Remastered — Clean Native Timing",
+  "version": "1.0.0",
+  "author": "GrapeScript© Corporation",
+  "fps": 35,
+  "render_target_fps": 60,
+  "interpolation": "gem_smooth_v1",
+  "replace_strings": [
+    {
+      "from": "http://core.mochibot.com/my/core.swf",
+      "to": "about:blank#mochibot_removed_by_gem!"
+    }
+  ],
+  "overrides": {
+    "menu_logo": "overrides/images/logo.png"
+  }
+}

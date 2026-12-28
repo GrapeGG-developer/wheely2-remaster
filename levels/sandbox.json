@@ -1,0 +1,25 @@
+{
+  "id": "level_17_sandbox",
+  "title": "Парк (Песочница)",
+  "type": "sandbox",
+  "fps": 35,
+  "render_target_fps": 60,
+  "bounds": { "width": 1280, "height": 720 },
+  "characters": [
+    { "id": "wheely", "spawn": [240, 520], "controllable": true },
+    { "id": "pink_car", "spawn": [680, 520], "controllable": false, "ai": "friendly_idle" }
+  ],
+  "interactions": [
+    { "trigger": "click_car", "target": "pink_car", "action": "honk_and_smile" },
+    { "trigger": "proximity", "target": "pink_car", "distance": 120, "action": "show_dialog" }
+  ],
+  "dialogs": [
+    "Привет! Классная погода для прогулки!",
+    "Поехали кататься по парку!",
+    "Нажми на трамплин или кнопку, чтобы поиграть."
+  ],
+  "props": [
+    { "type": "ramp", "pos": [420, 540], "angle": -18 },
+    { "type": "button", "pos": [900, 540], "action": "spawn_confetti" }
+  ]
+}
