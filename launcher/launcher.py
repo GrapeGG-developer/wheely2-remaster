@@ -9,7 +9,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    APP_DIR = Path(sys.executable).resolve().parent
+else:
+    APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "runtime"
 STATE_FILE = DATA_DIR / "state.json"
 MANIFEST_URL = (
@@ -108,15 +111,31 @@ def main() -> None:
     ruffle = find_ruffle()
     swf = DATA_DIR / "game" / "game" / "game.swf"
     if not swf.exists():
-        alt = APP_DIR.parent / "assets" / "wheely-21.swf"
-        if alt.exists():
-            swf = alt
+        # Check for a local .w2r package next to the executable
+        local_w2r = sorted(APP_DIR.glob("*.w2r"))
+        if local_w2r:
+            game_dir = DATA_DIR / "game"
+            game_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(local_w2r[-1], "r") as zf:
+                zf.extractall(game_dir)
+    if not swf.exists():
+        for candidate in (
+            APP_DIR / "game.swf",
+            APP_DIR / "wheely-21.swf",
+            APP_DIR.parent / "assets" / "wheely-21.swf",
+        ):
+            if candidate.exists():
+                swf = candidate
+                break
 
     if ruffle is None or not swf.exists():
-        print("[launcher] Ready. Place ruffle.exe in launcher/ and/or publish a release to auto-download.")
+        print("[launcher] Missing required files:")
         print(f"  ruffle.exe: {ruffle or 'missing'}")
         print(f"  game.swf:   {swf if swf.exists() else 'missing'}")
-        sys.exit(0)
+        print(f"  Put ruffle.exe and wheely2-*.w2r (or game.swf) in: {APP_DIR}")
+        if sys.stdin and sys.stdin.isatty():
+            input("Press Enter to exit...")
+        sys.exit(1)
 
     print(f"[launcher] Starting {swf} with {ruffle} ...")
     subprocess.Popen([str(ruffle), str(swf)])
