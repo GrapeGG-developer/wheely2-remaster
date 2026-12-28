@@ -55,9 +55,11 @@ def main() -> None:
         print(f"[GEM] Game file not found: {target}")
         sys.exit(1)
 
-    lfg = verify_lfg([target.parent, base])
+    lfg = verify_lfg([target.parent, base, base.parent, base.parent.parent])
     if lfg is None:
         print("[GEM] License verification failed: valid LFG.bin is missing or corrupted.")
+        if sys.stdin and sys.stdin.isatty():
+            input("Press Enter to exit...")
         sys.exit(3)
 
     if target.suffix.lower() == ".w2r":

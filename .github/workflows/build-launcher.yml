@@ -37,7 +37,7 @@ jobs:
 
       - name: Build Wheely Remastered.exe
         run: |
-          pyinstaller --onefile --console --name "Wheely Remastered" launcher/launcher.py
+          pyinstaller --onefile --windowed --name "Wheely Remastered" launcher/launcher.py
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2

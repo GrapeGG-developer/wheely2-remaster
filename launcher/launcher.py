@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Wheely 2 Remaster Launcher (Windows 10) with GitHub Releases auto-updater."""
+"""Wheely Remastered Launcher — Custom GUI with GitHub Releases auto-updater."""
 import hashlib
 import json
 import shutil
 import subprocess
 import sys
+import threading
+import tkinter as tk
+from tkinter import scrolledtext
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -13,11 +16,13 @@ if getattr(sys, "frozen", False):
     APP_DIR = Path(sys.executable).resolve().parent
 else:
     APP_DIR = Path(__file__).resolve().parent
+
 DATA_DIR = APP_DIR / "runtime"
 STATE_FILE = DATA_DIR / "state.json"
 MANIFEST_URL = (
     "https://raw.githubusercontent.com/GrapeGG-developer/wheely2-remaster/main/updater/manifest.json"
 )
+EXPECTED_LICENSE = b"Wheely Remasterd by GrapeScript Corporation, Powered By GEM Engine"
 
 
 def sha256_file(path: Path) -> str:
@@ -39,65 +44,6 @@ def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def download_file(url: str, dest: Path, expected_sha256: str = "") -> None:
-    print(f"[updater] Downloading {url} ...")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(url, dest)
-    if expected_sha256:
-        actual = sha256_file(dest)
-        if actual.lower() != expected_sha256.lower():
-            dest.unlink(missing_ok=True)
-            raise ValueError(f"SHA-256 mismatch: expected {expected_sha256}, got {actual}")
-
-
-def check_and_update() -> dict:
-    state = load_state()
-    print("[updater] Checking for updates...")
-    with urllib.request.urlopen(MANIFEST_URL, timeout=10) as resp:
-        manifest = json.loads(resp.read().decode("utf-8"))
-
-    remote_engine = manifest["engine"]
-    remote_game = manifest["game"]
-
-    if remote_engine["version"] != state.get("engine_version") and remote_engine.get("url"):
-        print(f"[updater] Engine update: {state.get('engine_version')} -> {remote_engine['version']}")
-        eng_url = remote_engine["url"]
-        eng_dir = DATA_DIR / "engine"
-        eng_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            if eng_url.lower().endswith(".exe"):
-                dest = eng_dir / "GEM.exe"
-                download_file(eng_url, dest, remote_engine.get("sha256", ""))
-            else:
-                eng_zip = DATA_DIR / "downloads" / "engine.zip"
-                download_file(eng_url, eng_zip, remote_engine.get("sha256", ""))
-                if eng_dir.exists():
-                    shutil.rmtree(eng_dir)
-                with zipfile.ZipFile(eng_zip, "r") as zf:
-                    zf.extractall(eng_dir)
-            state["engine_version"] = remote_engine["version"]
-            save_state(state)
-        except Exception as exc:
-            print(f"[updater] Engine update skipped: {exc}")
-
-    if remote_game["version"] != state.get("game_version") and remote_game.get("url"):
-        print(f"[updater] Game update: {state.get('game_version')} -> {remote_game['version']}")
-        pkg = DATA_DIR / "downloads" / "game.w2r"
-        try:
-            download_file(remote_game["url"], pkg, remote_game.get("sha256", ""))
-            game_dir = DATA_DIR / "game"
-            if game_dir.exists():
-                shutil.rmtree(game_dir)
-            with zipfile.ZipFile(pkg, "r") as zf:
-                zf.extractall(game_dir)
-            state["game_version"] = remote_game["version"]
-            save_state(state)
-        except Exception as exc:
-            print(f"[updater] Game update skipped: {exc}")
-
-    return state
-
-
 def find_engine() -> Path | None:
     for candidate in (
         DATA_DIR / "engine" / "GEM.exe",
@@ -110,43 +56,211 @@ def find_engine() -> Path | None:
     return None
 
 
-def main() -> None:
-    try:
-        check_and_update()
-    except Exception as exc:
-        print(f"[updater] Offline or check failed: {exc}")
+def find_lfg() -> Path | None:
+    for candidate in (APP_DIR / "LFG.bin", DATA_DIR / "LFG.bin"):
+        if candidate.exists() and candidate.read_bytes() == EXPECTED_LICENSE:
+            return candidate
+    return None
 
-    engine = find_engine()
+
+def ensure_game_swf(log) -> Path | None:
     swf = DATA_DIR / "game" / "game" / "game.swf"
     if not swf.exists():
-        # Check for a local .w2r package next to the executable
         local_w2r = sorted(APP_DIR.glob("*.w2r"))
         if local_w2r:
+            log(f"[game] Unpacking local package {local_w2r[-1].name}...")
             game_dir = DATA_DIR / "game"
             game_dir.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(local_w2r[-1], "r") as zf:
                 zf.extractall(game_dir)
     if not swf.exists():
-        for candidate in (
-            APP_DIR / "game.swf",
-            APP_DIR / "wheely-21.swf",
-            APP_DIR.parent / "assets" / "wheely-21.swf",
-        ):
+        for candidate in (APP_DIR / "game.swf", APP_DIR / "wheely-21.swf"):
             if candidate.exists():
-                swf = candidate
-                break
+                return candidate
+    return swf if swf.exists() else None
 
-    if engine is None or not swf.exists():
-        print("[launcher] Missing required files:")
-        print(f"  GEM.exe:  {engine or 'missing'}")
-        print(f"  game.swf: {swf if swf.exists() else 'missing'}")
-        print(f"  Put GEM.exe, LFG.bin and wheely2-*.w2r (or game.swf) in: {APP_DIR}")
-        if sys.stdin and sys.stdin.isatty():
-            input("Press Enter to exit...")
-        sys.exit(1)
 
-    print(f"[launcher] Starting {swf} with {engine} ...")
-    subprocess.Popen([str(engine), str(swf)])
+class LauncherApp:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("Wheely Remastered")
+        self.root.geometry("600x400")
+        self.root.resizable(False, False)
+        self.root.configure(bg="#111827")
+
+        # Header
+        header = tk.Frame(root, bg="#1f2937", padx=18, pady=14)
+        header.pack(fill="x")
+        tk.Label(
+            header,
+            text="Wheely Remastered",
+            font=("Segoe UI", 16, "bold"),
+            fg="#f9fafb",
+            bg="#1f2937",
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text="Powered by GEM Engine • GrapeScript Corporation",
+            font=("Segoe UI", 9),
+            fg="#9ca3af",
+            bg="#1f2937",
+        ).pack(anchor="w")
+
+        # Status
+        self.status_var = tk.StringVar(value="Проверка обновлений...")
+        self.status_label = tk.Label(
+            root,
+            textvariable=self.status_var,
+            font=("Segoe UI", 10, "bold"),
+            fg="#38bdf8",
+            bg="#111827",
+            anchor="w",
+        )
+        self.status_label.pack(fill="x", padx=18, pady=(12, 4))
+
+        # Log console
+        self.log_box = scrolledtext.ScrolledText(
+            root,
+            height=12,
+            bg="#0b1120",
+            fg="#d1d5db",
+            font=("Consolas", 9),
+            relief="flat",
+            state="disabled",
+        )
+        self.log_box.pack(fill="both", expand=True, padx=18, pady=6)
+
+        # Bottom buttons
+        btn_row = tk.Frame(root, bg="#111827", padx=18, pady=12)
+        btn_row.pack(fill="x")
+        self.play_btn = tk.Button(
+            btn_row,
+            text="ИГРАТЬ",
+            font=("Segoe UI", 10, "bold"),
+            bg="#22c55e",
+            fg="#052e16",
+            activebackground="#16a34a",
+            relief="flat",
+            padx=24,
+            pady=6,
+            state="disabled",
+            command=self.launch_game,
+        )
+        self.play_btn.pack(side="left")
+
+        tk.Button(
+            btn_row,
+            text="Закрыть",
+            font=("Segoe UI", 9),
+            bg="#374151",
+            fg="#f9fafb",
+            relief="flat",
+            padx=16,
+            pady=6,
+            command=self.root.destroy,
+        ).pack(side="right")
+
+        self.engine_path: Path | None = None
+        self.swf_path: Path | None = None
+
+        threading.Thread(target=self.bootstrap, daemon=True).start()
+
+    def log(self, text: str) -> None:
+        def _append() -> None:
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", text + "\n")
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+
+        self.root.after(0, _append)
+
+    def set_status(self, text: str, color: str = "#38bdf8") -> None:
+        self.root.after(0, lambda: (self.status_var.set(text), self.status_label.configure(fg=color)))
+
+    def download_file(self, url: str, dest: Path, expected_sha256: str = "") -> None:
+        self.log(f"[updater] Downloading {url}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        urllib.request.urlretrieve(url, dest)
+        if expected_sha256:
+            actual = sha256_file(dest)
+            if actual.lower() != expected_sha256.lower():
+                dest.unlink(missing_ok=True)
+                raise ValueError(f"SHA-256 mismatch: {actual[:12]} != {expected_sha256[:12]}")
+
+    def bootstrap(self) -> None:
+        try:
+            state = load_state()
+            self.log(f"[updater] Local versions: GEM={state.get('engine_version')} | Game={state.get('game_version')}")
+            with urllib.request.urlopen(MANIFEST_URL, timeout=10) as resp:
+                manifest = json.loads(resp.read().decode("utf-8"))
+
+            re_eng = manifest["engine"]
+            if re_eng["version"] != state.get("engine_version") and re_eng.get("url"):
+                self.set_status(f"Обновление GEM Engine → {re_eng['version']}...")
+                eng_dir = DATA_DIR / "engine"
+                eng_dir.mkdir(parents=True, exist_ok=True)
+                if re_eng["url"].lower().endswith(".exe"):
+                    self.download_file(re_eng["url"], eng_dir / "GEM.exe", re_eng.get("sha256", ""))
+                else:
+                    eng_zip = DATA_DIR / "downloads" / "engine.zip"
+                    self.download_file(re_eng["url"], eng_zip, re_eng.get("sha256", ""))
+                    if eng_dir.exists():
+                        shutil.rmtree(eng_dir)
+                    with zipfile.ZipFile(eng_zip, "r") as zf:
+                        zf.extractall(eng_dir)
+                state["engine_version"] = re_eng["version"]
+                save_state(state)
+                self.log(f"[updater] GEM Engine updated to {re_eng['version']}")
+
+            re_game = manifest["game"]
+            if re_game["version"] != state.get("game_version") and re_game.get("url"):
+                self.set_status(f"Обновление игры → {re_game['version']}...")
+                pkg = DATA_DIR / "downloads" / "game.w2r"
+                self.download_file(re_game["url"], pkg, re_game.get("sha256", ""))
+                game_dir = DATA_DIR / "game"
+                if game_dir.exists():
+                    shutil.rmtree(game_dir)
+                with zipfile.ZipFile(pkg, "r") as zf:
+                    zf.extractall(game_dir)
+                state["game_version"] = re_game["version"]
+                save_state(state)
+                self.log(f"[updater] Game updated to {re_game['version']}")
+        except Exception as exc:
+            self.log(f"[updater] Offline / skipped: {exc}")
+
+        lfg = find_lfg()
+        if lfg is None:
+            self.log("[license] ERROR: Valid LFG.bin not found in " + str(APP_DIR))
+            self.set_status("Ошибка: не найден или повреждён LFG.bin", "#f87171")
+            return
+        self.log(f"[license] OK ({lfg})")
+
+        self.engine_path = find_engine()
+        self.swf_path = ensure_game_swf(self.log)
+        if self.engine_path is None or self.swf_path is None:
+            self.log(f"[error] GEM.exe={self.engine_path or 'missing'} | game.swf={self.swf_path or 'missing'}")
+            self.set_status("Ошибка: отсутствуют файлы игры или GEM.exe", "#f87171")
+            return
+
+        self.set_status("Готово к запуску!", "#4ade80")
+        self.log(f"[ready] {self.engine_path.name} -> {self.swf_path.name}")
+        self.root.after(0, lambda: self.play_btn.configure(state="normal"))
+
+    def launch_game(self) -> None:
+        if not self.engine_path or not self.swf_path:
+            return
+        self.log(f"[launch] Starting {self.engine_path} ...")
+        try:
+            subprocess.Popen([str(self.engine_path), str(self.swf_path)], cwd=str(APP_DIR))
+        except Exception as exc:
+            self.log(f"[error] Failed to launch: {exc}")
+            self.set_status("Ошибка запуска!", "#f87171")
+
+
+def main() -> None:
+    root = tk.Tk()
+    LauncherApp(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":
