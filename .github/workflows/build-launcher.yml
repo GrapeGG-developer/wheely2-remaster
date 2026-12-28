@@ -1,4 +1,4 @@
-name: Build Windows Launcher & Engine Release
+name: Build Windows Launcher & GEM Engine Release
 
 on:
   push:
@@ -23,25 +23,27 @@ jobs:
       - name: Install PyInstaller
         run: pip install pyinstaller
 
-      - name: Build Wheely2Remaster.exe
-        run: |
-          pyinstaller --onefile --console --name Wheely2Remaster launcher/launcher.py
-
-      - name: Download latest official Ruffle Windows desktop binary
+      - name: Download Ruffle core binary and bundle into GEM.exe
         shell: pwsh
         run: |
           $release = Invoke-RestMethod "https://api.github.com/repos/ruffle-rs/ruffle/releases/latest"
           $asset = $release.assets | Where-Object { $_.name -match "windows-x86_64\.zip$" } | Select-Object -First 1
           if (-not $asset) { throw "Ruffle Windows x86_64 zip not found" }
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "ruffle-win64.zip"
-          New-Item -ItemType Directory -Force -Path "dist_engine" | Out-Null
-          Expand-Archive -Path "ruffle-win64.zip" -DestinationPath "dist_engine" -Force
-          Compress-Archive -Path "dist_engine\*" -DestinationPath "wheely2-engine-win64.zip" -Force
+          New-Item -ItemType Directory -Force -Path "gem_build" | Out-Null
+          Expand-Archive -Path "ruffle-win64.zip" -DestinationPath "gem_build" -Force
+          Copy-Item "gem_build\ruffle.exe" "gem_build\gem_core.exe" -Force
+          pyinstaller --onefile --console --name GEM --add-data "gem_build\gem_core.exe;." engine/gem.py
+
+      - name: Build Wheely Remastered.exe
+        run: |
+          pyinstaller --onefile --console --name "Wheely Remastered" launcher/launcher.py
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/Wheely2Remaster.exe
-            wheely2-engine-win64.zip
+            dist/GEM.exe
+            dist/Wheely Remastered.exe
+            LFG.bin
           generate_release_notes: true
