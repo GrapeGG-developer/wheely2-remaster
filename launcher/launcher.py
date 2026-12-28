@@ -61,14 +61,20 @@ def check_and_update() -> dict:
 
     if remote_engine["version"] != state.get("engine_version") and remote_engine.get("url"):
         print(f"[updater] Engine update: {state.get('engine_version')} -> {remote_engine['version']}")
-        eng_zip = DATA_DIR / "downloads" / "engine.zip"
+        eng_url = remote_engine["url"]
+        eng_dir = DATA_DIR / "engine"
+        eng_dir.mkdir(parents=True, exist_ok=True)
         try:
-            download_file(remote_engine["url"], eng_zip, remote_engine.get("sha256", ""))
-            eng_dir = DATA_DIR / "engine"
-            if eng_dir.exists():
-                shutil.rmtree(eng_dir)
-            with zipfile.ZipFile(eng_zip, "r") as zf:
-                zf.extractall(eng_dir)
+            if eng_url.lower().endswith(".exe"):
+                dest = eng_dir / "GEM.exe"
+                download_file(eng_url, dest, remote_engine.get("sha256", ""))
+            else:
+                eng_zip = DATA_DIR / "downloads" / "engine.zip"
+                download_file(eng_url, eng_zip, remote_engine.get("sha256", ""))
+                if eng_dir.exists():
+                    shutil.rmtree(eng_dir)
+                with zipfile.ZipFile(eng_zip, "r") as zf:
+                    zf.extractall(eng_dir)
             state["engine_version"] = remote_engine["version"]
             save_state(state)
         except Exception as exc:
@@ -92,13 +98,15 @@ def check_and_update() -> dict:
     return state
 
 
-def find_ruffle() -> Path | None:
-    local = DATA_DIR / "engine" / "ruffle.exe"
-    if local.exists():
-        return local
-    fallback = APP_DIR / "ruffle.exe"
-    if fallback.exists():
-        return fallback
+def find_engine() -> Path | None:
+    for candidate in (
+        DATA_DIR / "engine" / "GEM.exe",
+        APP_DIR / "GEM.exe",
+        DATA_DIR / "engine" / "ruffle.exe",
+        APP_DIR / "ruffle.exe",
+    ):
+        if candidate.exists():
+            return candidate
     return None
 
 
@@ -108,7 +116,7 @@ def main() -> None:
     except Exception as exc:
         print(f"[updater] Offline or check failed: {exc}")
 
-    ruffle = find_ruffle()
+    engine = find_engine()
     swf = DATA_DIR / "game" / "game" / "game.swf"
     if not swf.exists():
         # Check for a local .w2r package next to the executable
@@ -128,17 +136,17 @@ def main() -> None:
                 swf = candidate
                 break
 
-    if ruffle is None or not swf.exists():
+    if engine is None or not swf.exists():
         print("[launcher] Missing required files:")
-        print(f"  ruffle.exe: {ruffle or 'missing'}")
-        print(f"  game.swf:   {swf if swf.exists() else 'missing'}")
-        print(f"  Put ruffle.exe and wheely2-*.w2r (or game.swf) in: {APP_DIR}")
+        print(f"  GEM.exe:  {engine or 'missing'}")
+        print(f"  game.swf: {swf if swf.exists() else 'missing'}")
+        print(f"  Put GEM.exe, LFG.bin and wheely2-*.w2r (or game.swf) in: {APP_DIR}")
         if sys.stdin and sys.stdin.isatty():
             input("Press Enter to exit...")
         sys.exit(1)
 
-    print(f"[launcher] Starting {swf} with {ruffle} ...")
-    subprocess.Popen([str(ruffle), str(swf)])
+    print(f"[launcher] Starting {swf} with {engine} ...")
+    subprocess.Popen([str(engine), str(swf)])
 
 
 if __name__ == "__main__":
