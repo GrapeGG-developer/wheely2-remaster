@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-LAUNCHER_VERSION = "1.2.1"
+LAUNCHER_VERSION = "1.2.2"
 LFG_MAGIC = b"GEMLFG\x01"
 LFG_KEY = hashlib.sha256(b"GrapeScript-GEM-Engine-LFG-v2-Key").digest()
 EXPECTED_LICENSE = b"Wheely Remasterd by GrapeScript Corporation, Powered By GEM Engine"
@@ -242,6 +242,15 @@ class LauncherApp:
 
     def download_file(self, url: str, dest: Path, expected_sha256: str = "") -> None:
         self.log(f"[updater] GET {url}")
+        req = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status != 200:
+                    raise FileNotFoundError(f"Asset not ready yet (HTTP {resp.status})")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise FileNotFoundError(f"Asset not published yet (404), keeping current version") from exc
+            raise
         dest.parent.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(url, dest)
         digest = sha256_file(dest)
