@@ -1,5 +1,7 @@
 assets/*.swf
+extracted_abc/
 dist/
+launcher/runtime/
 __pycache__/
 *.pyc
 .DS_Store
