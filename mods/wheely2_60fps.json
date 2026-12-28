@@ -1,0 +1,13 @@
+{
+  "id": "wheely2-60fps-clean",
+  "name": "Wheely 2 — 60 FPS + Clean Build",
+  "version": "1.0.0",
+  "author": "GrapeScript© Corporation",
+  "fps": 60,
+  "replace_strings": [
+    {
+      "from": "http://core.mochibot.com/my/core.swf",
+      "to": "about:blank#mochibot_removed_by_gem!"
+    }
+  ]
+}
