@@ -10,7 +10,7 @@
   "game": {
     "version": "0.2.0",
     "format": "w2r",
-    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/latest/download/wheely2-0.2.0.w2r",
+    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v1.1.0/wheely2-0.2.0.w2r",
     "sha256": "a9cc6e08229755bfb4b9de42d55c329356a87152a1d78d2b24041b2229746efc"
   },
   "notes": "GEM Engine standalone bundle + LFG.bin license check + MochiBot removed"
