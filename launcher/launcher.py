@@ -84,7 +84,7 @@ def load_state() -> dict:
             return state
     except (OSError, ValueError, TypeError):
         pass
-    return {"engine_version": "0.0.0", "game_version": "0.0.0"}
+    return {"engine_version": "0.0.0", "game_version": "0.0.0", "auto_launch": True}
 
 
 def save_state(state: dict) -> None:
@@ -104,18 +104,23 @@ def is_newer(remote: object, current: object) -> bool:
 
 
 def find_engine() -> Path | None:
-    for candidate in (
+    candidates = (
         DATA_DIR / "engine" / "GEM.exe",
         APP_DIR / "GEM.exe",
         DATA_DIR / "engine" / "ruffle.exe",
         APP_DIR / "ruffle.exe",
-    ):
+    )
+    installed: list[tuple[float, Path]] = []
+    for candidate in candidates:
         try:
             if candidate.is_file() and candidate.stat().st_size > 0:
-                return candidate
+                installed.append((candidate.stat().st_mtime, candidate))
         except OSError:
             continue
-    return None
+    if not installed:
+        return None
+    # An updater may leave an older GEM.exe beside the new runtime/engine copy.
+    return max(installed, key=lambda item: item[0])[1]
 
 
 def find_lfg() -> Path | None:
@@ -300,7 +305,7 @@ class LauncherApp:
         footer = tk.Frame(root, bg="#0a0f1c", padx=20, pady=12)
         footer.pack(fill="x")
         self.auto_launch = tk.BooleanVar(value=True)
-        tk.Checkbutton(footer, text="Автозапуск после проверки", variable=self.auto_launch, bg="#0a0f1c", fg="#94a3b8", selectcolor="#1e293b", activebackground="#0a0f1c", activeforeground="#f8fafc", font=("Segoe UI", 9)).pack(side="left")
+        tk.Checkbutton(footer, text="Автозапуск после проверки", variable=self.auto_launch, bg="#0a0f1c", fg="#94a3b8", selectcolor="#1e293b", activebackground="#0a0f1c", activeforeground="#f8fafc", font=("Segoe UI", 9), command=self.save_auto_launch).pack(side="left")
         tk.Button(footer, text="Закрыть", font=("Segoe UI", 9), bg="#1e293b", fg="#f8fafc", relief="flat", padx=16, pady=6, command=self.root.destroy).pack(side="right", padx=(8, 0))
         self.play_btn = tk.Button(footer, text="ИГРАТЬ", font=("Segoe UI", 9, "bold"), bg="#22c55e", fg="#052e16", activebackground="#16a34a", relief="flat", padx=24, pady=6, state="disabled", command=self.launch_game)
         self.play_btn.pack(side="right")
@@ -308,6 +313,7 @@ class LauncherApp:
         self.engine_path: Path | None = None
         self.swf_path: Path | None = None
         self.game_process: subprocess.Popen | None = None
+        self.state: dict = {}
         threading.Thread(target=self.bootstrap, daemon=True).start()
 
     def log(self, text: str) -> None:
@@ -497,8 +503,12 @@ class LauncherApp:
             self.log(f"[debug] OS: {platform.system()} {platform.release()} ({platform.machine()})")
             self.log(f"[debug] APP_DIR: {APP_DIR}")
             state = load_state()
+            state.setdefault("auto_launch", True)
+            self.state = state
+            auto_launch = bool(state["auto_launch"])
             engine_current = str(state.get("engine_version", "0.0.0"))
             game_current = str(state.get("game_version", "0.0.0"))
+            self.root.after(0, lambda value=auto_launch: self.auto_launch.set(value))
             self.root.after(0, lambda: (self.gem_badge.set(f"GEM: {engine_current}"), self.game_badge.set(f"GAME: {game_current}")))
 
             try:
@@ -556,6 +566,16 @@ class LauncherApp:
             self.log(f"[error] Initialization failed: {exc}")
             self.set_status(f"Ошибка инициализации: {exc}", "#f87171")
 
+    def save_auto_launch(self) -> None:
+        state = self.state if self.state else load_state()
+        state["auto_launch"] = self.auto_launch.get()
+        self.state = state
+        try:
+            save_state(state)
+        except OSError as exc:
+            self.log(f"[error] Cannot save auto-launch preference: {exc}")
+            self.set_status("Ошибка сохранения настройки автозапуска", "#f87171")
+
     def launch_game(self) -> None:
         if self.game_process is not None and self.game_process.poll() is None:
             self.log("[launch] Game is already running")
@@ -579,14 +599,34 @@ class LauncherApp:
             command = [str(self.engine_path), str(target), "--mode", "flash_ultra"]
         self.log(f"[launch] mode={mode} | exec: {self.engine_path.name} {target.name}")
         try:
-            self.game_process = subprocess.Popen(command, cwd=str(APP_DIR))
+            process = subprocess.Popen(
+                command,
+                cwd=str(APP_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            self.game_process = process
             self.play_btn.configure(state="disabled")
-            threading.Thread(target=self._watch_game, args=(self.game_process,), daemon=True).start()
+            threading.Thread(target=self._read_game_output, args=(process,), daemon=True).start()
+            threading.Thread(target=self._watch_game, args=(process,), daemon=True).start()
         except Exception as exc:
             self.game_process = None
             self.log(f"[error] Launch failed: {exc}")
             self.set_status("Ошибка запуска!", "#f87171")
             self.play_btn.configure(state="normal")
+
+    def _read_game_output(self, process: subprocess.Popen) -> None:
+        if process.stdout is None:
+            return
+        try:
+            for line in process.stdout:
+                self.log(f"[gem] {line.rstrip()}")
+        except (OSError, ValueError):
+            pass
+        finally:
+            process.stdout.close()
 
     def _watch_game(self, process: subprocess.Popen) -> None:
         code = process.wait()

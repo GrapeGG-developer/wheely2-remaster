@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import struct
 import subprocess
 import tempfile
@@ -255,6 +256,35 @@ class LauncherHelperTests(unittest.TestCase):
         self.assertTrue(launcher.is_newer("1.10.0", "1.9.9"))
         self.assertFalse(launcher.is_newer("1.4.0", "1.4.0"))
         self.assertFalse(launcher.is_newer("1.3.0", "1.4.0"))
+
+    def test_state_preserves_auto_launch_preference(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with (
+                mock.patch.object(launcher, "DATA_DIR", root / "runtime"),
+                mock.patch.object(launcher, "STATE_FILE", root / "runtime" / "state.json"),
+            ):
+                launcher.save_state({"engine_version": "1.6.0", "game_version": "0.2.0", "auto_launch": False})
+                self.assertFalse(launcher.load_state()["auto_launch"])
+
+    def test_find_engine_prefers_newest_installed_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = root / "runtime"
+            app = root / "app"
+            old = app / "GEM.exe"
+            new = data / "engine" / "GEM.exe"
+            old.parent.mkdir(parents=True)
+            new.parent.mkdir(parents=True)
+            old.write_bytes(b"old")
+            new.write_bytes(b"new")
+            os.utime(old, (1, 1))
+            os.utime(new, (2, 2))
+            with (
+                mock.patch.object(launcher, "DATA_DIR", data),
+                mock.patch.object(launcher, "APP_DIR", app),
+            ):
+                self.assertEqual(launcher.find_engine(), new)
 
     def test_flash_container_keeps_native_timeline_rate(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
