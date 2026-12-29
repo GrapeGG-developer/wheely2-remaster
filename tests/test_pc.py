@@ -289,6 +289,16 @@ class LaunchTests(unittest.TestCase):
         ):
             self.assertEqual(gem.windows_no_console_kwargs(), {"creationflags": 0x08000000})
 
+    def test_runtime_engine_uses_installation_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / "runtime" / "engine" / "GEM.exe"
+            with (
+                mock.patch.object(gem.sys, "frozen", True, create=True),
+                mock.patch.object(gem.sys, "executable", str(executable)),
+            ):
+                self.assertEqual(gem.app_dir(), root)
+
 
 class LaunchGuardTests(unittest.TestCase):
     def test_pending_update_blocks_process_creation(self) -> None:

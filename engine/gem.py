@@ -73,7 +73,14 @@ def verify_lfg_blob(blob: bytes) -> bool:
 
 def app_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
+        directory = Path(sys.executable).resolve().parent
+        # The stable updater installs GEM.exe in runtime/engine.  In that
+        # layout the installation root is two levels above the executable;
+        # treating runtime/engine as the root would hide License.grp and
+        # redirect runtime/game and runtime/flash to the wrong directory.
+        if directory.name.lower() == "engine" and directory.parent.name.lower() == "runtime":
+            return directory.parent.parent
+        return directory
     # When running from a source checkout, gem.py lives in engine/.
     return Path(__file__).resolve().parent.parent
 
