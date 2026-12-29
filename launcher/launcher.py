@@ -89,9 +89,14 @@ def load_state() -> dict:
 
 def save_state(state: dict) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_name(STATE_FILE.name + ".tmp")
-    temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(temporary, STATE_FILE)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=STATE_FILE.name + ".", suffix=".tmp", dir=DATA_DIR)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(state, stream, indent=2)
+        os.replace(temporary, STATE_FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def version_key(value: object) -> tuple[int, ...]:
