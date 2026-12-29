@@ -371,9 +371,15 @@ def update_target(name: str, entry: dict, app_dir: Path, data_dir: Path) -> tupl
     relative = safe_relative_path(entry.get("path") or name)
     if relative.name.lower() in UPDATER_NAMES or relative == Path("GEM Updater.exe"):
         raise UpdateError("The stable updater cannot be updated")
-    if (app_dir / relative).resolve() == Path(__file__).resolve():
+    root = app_dir.resolve()
+    candidate = (root / relative).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        raise UpdateError("Update path escapes the installation directory") from None
+    if candidate == Path(__file__).resolve():
         raise UpdateError("The stable updater cannot be updated")
-    return app_dir / relative, "file"
+    return candidate, "file"
 
 
 def _component_state(state: dict, name: str) -> dict:

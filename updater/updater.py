@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -58,11 +59,15 @@ def process_exists(pid: int) -> bool:
             import ctypes
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
             handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
             if not handle:
                 return False
             try:
-                code = ctypes.c_ulong()
+                code = ctypes.c_uint32()
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     return False
                 return code.value == 259  # STILL_ACTIVE
@@ -73,8 +78,12 @@ def process_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        # Existing but inaccessible processes must not be treated as safely
+        # replaceable executables.
+        return True
     except OSError:
         return False
 
@@ -134,6 +143,9 @@ class UpdateManager:
     def _download_and_validate(self, item: dict) -> Path:
         name = item["name"]
         entry = item["entry"]
+        expected_hash = entry.get("sha256")
+        if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_hash):
+            raise pc_update.UpdateError(f"Missing or invalid SHA-256 for {name}")
         stage = self._stage_name(name, entry)
         self.log(f"Downloading {name} {entry.get('version', '')}")
         pc_update.download_file(
@@ -167,6 +179,9 @@ class UpdateManager:
             resolved = target.absolute()
         if resolved == self.own_executable or resolved.name.lower() in pc_update.UPDATER_NAMES:
             raise pc_update.UpdateError("Refusing to update the stable updater itself")
+        allowed_roots = (self.app_dir.resolve(), self.data_dir.resolve())
+        if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+            raise pc_update.UpdateError("Update target escapes the installation directory")
 
     def _install_file(self, stage: Path, target: Path) -> None:
         self._assert_not_self(target)
@@ -189,6 +204,7 @@ class UpdateManager:
 
     def _install_package(self, stage: Path, item: dict) -> None:
         target = item["target"]
+        self._assert_not_self(target)
         kind = item["kind"]
         name = item["name"]
         if kind in ("engine-package", "game-package"):

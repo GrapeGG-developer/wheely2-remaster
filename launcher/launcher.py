@@ -380,7 +380,7 @@ class LauncherApp:
                 # GEM.exe is a PyInstaller wrapper around the Rust core.  Kill
                 # the whole tree, not only the wrapper, when license enforcement
                 # or launcher shutdown requires it.
-                subprocess.run(
+                result = subprocess.run(
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
@@ -389,7 +389,8 @@ class LauncherApp:
                     timeout=5,
                     check=False,
                 )
-                return
+                if result.returncode == 0:
+                    return
             except (OSError, subprocess.SubprocessError):
                 pass
         try:

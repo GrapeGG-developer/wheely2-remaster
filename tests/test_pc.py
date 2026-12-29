@@ -372,6 +372,14 @@ class UpdatePlanTests(unittest.TestCase):
             game_swf.write_bytes(synthetic_swf(body=b"different"))
             self.assertEqual(pc_update.find_pending_updates(manifest, root, data, state)[0]["name"], "game")
 
+    def test_updater_requires_a_sha256_before_download(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manager = updater_mod.UpdateManager(app_dir=root, data_dir=root / "runtime")
+            item = {"name": "engine", "entry": {"version": "1.0.0", "url": "https://example.invalid/GEM.exe"}, "kind": "file"}
+            with self.assertRaises(updater_mod.pc_update.UpdateError):
+                manager._download_and_validate(item)
+
     def test_manager_refuses_to_replace_its_own_executable_name(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
