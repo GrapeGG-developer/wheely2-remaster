@@ -10,7 +10,6 @@ import os
 import platform
 import re
 import shutil
-import stat
 import struct
 import subprocess
 import sys
@@ -88,24 +87,33 @@ def sha256_file(path: Path) -> str:
 
 def load_state() -> dict:
     try:
-        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        state_file = pc_update._path_without_aliases(Path(STATE_FILE))
+        state = json.loads(state_file.read_text(encoding="utf-8"))
         if isinstance(state, dict):
             return state
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, pc_update.UpdateError):
         pass
     return {"engine_version": "0.0.0", "game_version": "0.0.0", "auto_launch": True}
 
 
 def save_state(state: dict) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(prefix=STATE_FILE.name + ".", suffix=".tmp", dir=DATA_DIR)
+    data_dir = pc_update._path_without_aliases(Path(DATA_DIR))
+    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = pc_update._path_without_aliases(data_dir)
+    state_file = pc_update._path_without_aliases(Path(STATE_FILE))
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file = pc_update._path_without_aliases(state_file)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=state_file.name + ".", suffix=".tmp", dir=state_file.parent)
     temporary = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(state, stream, indent=2)
-        os.replace(temporary, STATE_FILE)
+        os.replace(temporary, state_file)
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def version_key(value: object) -> tuple[int, ...]:
@@ -165,18 +173,6 @@ def valid_swf(path: Path) -> bool:
         return False
 
 
-def _archive_path(info: zipfile.ZipInfo) -> PurePosixPath:
-    name = info.filename.replace("\\", "/")
-    path = PurePosixPath(name)
-    if not name or path.is_absolute() or ".." in path.parts:
-        raise LauncherError(f"Unsafe path in package: {info.filename!r}")
-    if path.parts and (":" in path.parts[0] or not path.parts[0]):
-        raise LauncherError(f"Unsafe path in package: {info.filename!r}")
-    if stat.S_ISLNK(info.external_attr >> 16):
-        raise LauncherError(f"Symbolic links are not allowed: {info.filename!r}")
-    return path
-
-
 def extract_zip_safely(archive_path: Path, destination: Path) -> None:
     try:
         pc_update.extract_zip_safely(archive_path, destination)
@@ -195,24 +191,11 @@ def _package_manifest(archive: zipfile.ZipFile, name: str = "manifest.json") -> 
 
 
 def _verify_package_entry(archive: zipfile.ZipFile, manifest: dict, entry: str) -> None:
-    path = PurePosixPath(entry)
-    if not entry or path.is_absolute() or ".." in path.parts:
-        raise LauncherError(f"Invalid package entry: {entry!r}")
-    files = manifest.get("files")
-    if not isinstance(files, dict):
-        raise LauncherError("Package manifest has no valid files table")
-    metadata = files.get(entry)
-    if not isinstance(metadata, dict):
-        raise LauncherError(f"Package does not describe {entry}")
+    """Compatibility wrapper; package authentication lives in pc_update."""
     try:
-        data = archive.read(entry)
-    except KeyError as exc:
-        raise LauncherError(f"Package entry is missing: {entry}") from exc
-    if "size" in metadata and len(data) != metadata["size"]:
-        raise LauncherError(f"Size mismatch for {entry}")
-    expected = metadata.get("sha256")
-    if expected and not hmac.compare_digest(hashlib.sha256(data).hexdigest(), str(expected).lower()):
-        raise LauncherError(f"SHA-256 mismatch for {entry}")
+        pc_update._verify_package_entry(archive, manifest, entry)
+    except pc_update.UpdateError as exc:
+        raise LauncherError(str(exc)) from exc
 
 
 def extract_w2r_package(package: Path, destination: Path) -> Path:
@@ -287,7 +270,7 @@ class LauncherApp:
                 selectcolor="#d4dce8", activebackground=neo_ui.BG, activeforeground=neo_ui.TEXT,
                 relief="flat", borderwidth=0, highlightthickness=0, padx=12, pady=5,
             ).place(x=x, y=222, width=145, height=34)
-        label("Обновления устанавливает отдельный stable GEM Updater", 52, 270, 9, neo_ui.MUTED)
+        label("GEM Updater обновляет компоненты и себя по явному разрешению", 52, 270, 9, neo_ui.MUTED)
 
         self.status_var = tk.StringVar(value="Инициализация...")
         self.status_label = tk.Label(
@@ -541,7 +524,7 @@ class LauncherApp:
         ))
         self.update_pending = True
         self.refresh_play_state()
-        self.set_status("Запуск stable GEM Updater...", neo_ui.ACCENT)
+        self.set_status("Запуск GEM Updater...", neo_ui.ACCENT)
         try:
             process = subprocess.Popen(
                 command,
@@ -687,7 +670,7 @@ class LauncherApp:
                 self.log(f"[license] ERROR: valid License.grp missing in {APP_DIR} or {DATA_DIR}")
 
             # The launcher never installs updates itself.  It only reads the
-            # manifest and reports a pending plan to the stable updater.
+            # manifest and reports a pending plan to GEM Updater.
             self.check_for_updates()
 
             def finish() -> None:

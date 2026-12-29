@@ -14,12 +14,9 @@ import hmac
 import json
 import os
 import platform
-import shutil
-import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -115,65 +112,19 @@ def find_core(base: Path) -> Path | None:
 
 
 def _archive_name(info: zipfile.ZipInfo) -> PurePosixPath:
-    # ZIP specifications use '/', but reject backslash traversal as well.
-    name = info.filename.replace("\\", "/")
-    path = PurePosixPath(name)
-    if not name or path.is_absolute() or ".." in path.parts:
-        raise GemError(f"Unsafe path in package: {info.filename!r}")
-    if path.parts and (":" in path.parts[0] or path.parts[0] == ""):
-        raise GemError(f"Unsafe path in package: {info.filename!r}")
-    mode = info.external_attr >> 16
-    if stat.S_ISLNK(mode):
-        raise GemError(f"Symbolic links are not allowed in packages: {info.filename!r}")
-    return path
-
-
-def _extract_zip_members(archive: zipfile.ZipFile, destination: Path) -> None:
-    destination = destination.resolve()
-    destination.mkdir(parents=True, exist_ok=True)
-    for info in archive.infolist():
-        relative = _archive_name(info)
-        target = destination.joinpath(*relative.parts).resolve()
-        if target != destination and destination not in target.parents:
-            raise GemError(f"Package entry escapes destination: {info.filename!r}")
-        if info.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with archive.open(info, "r") as source, target.open("wb") as output:
-            shutil.copyfileobj(source, output, length=1024 * 1024)
+    """Compatibility wrapper around the shared package path validator."""
+    try:
+        return pc_update._archive_path(info)
+    except pc_update.UpdateError as exc:
+        raise GemError(str(exc)) from exc
 
 
 def extract_zip_safely(archive_path: Path, destination: Path) -> None:
-    """Extract into a temporary directory and replace destination only on success."""
-    destination = destination.resolve()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
-    backup: Path | None = None
+    """Use the same transactional, updater-safe extractor as the updater."""
     try:
-        with zipfile.ZipFile(archive_path, "r") as archive:
-            _extract_zip_members(archive, temporary)
-        if destination.exists():
-            backup = destination.with_name(f".{destination.name}.backup-{os.getpid()}")
-            if backup.exists():
-                shutil.rmtree(backup)
-            destination.replace(backup)
-        try:
-            temporary.replace(destination)
-        except Exception:
-            if backup is not None and backup.exists() and not destination.exists():
-                backup.replace(destination)
-            raise
-        if backup is not None:
-            shutil.rmtree(backup)
-    except (zipfile.BadZipFile, OSError, GemError) as exc:
-        shutil.rmtree(temporary, ignore_errors=True)
-        if isinstance(exc, GemError):
-            raise
-        raise GemError(f"Cannot unpack {archive_path.name}: {exc}") from exc
-    except Exception as exc:
-        shutil.rmtree(temporary, ignore_errors=True)
-        raise GemError(f"Cannot unpack {archive_path.name}: {exc}") from exc
+        pc_update.extract_zip_safely(archive_path, destination)
+    except pc_update.UpdateError as exc:
+        raise GemError(str(exc)) from exc
 
 
 def _read_manifest(archive: zipfile.ZipFile, name: str) -> dict:
@@ -187,23 +138,11 @@ def _read_manifest(archive: zipfile.ZipFile, name: str) -> dict:
 
 
 def _verify_manifest_entry(archive: zipfile.ZipFile, manifest: dict, entry: str) -> None:
-    if not entry or PurePosixPath(entry).is_absolute() or ".." in PurePosixPath(entry).parts:
-        raise GemError(f"Invalid package entry: {entry!r}")
-    files = manifest.get("files")
-    if not isinstance(files, dict):
-        raise GemError("Package manifest has no valid files table")
-    metadata = files.get(entry)
-    if not isinstance(metadata, dict):
-        raise GemError(f"Package manifest does not describe {entry}")
+    """Compatibility wrapper; package authentication lives in pc_update."""
     try:
-        data = archive.read(entry)
-    except KeyError as exc:
-        raise GemError(f"Package entry is missing: {entry}") from exc
-    if "size" in metadata and len(data) != metadata["size"]:
-        raise GemError(f"Size mismatch for {entry}")
-    expected = metadata.get("sha256")
-    if expected and not hmac.compare_digest(hashlib.sha256(data).hexdigest(), str(expected).lower()):
-        raise GemError(f"SHA-256 mismatch for {entry}")
+        pc_update._verify_package_entry(archive, manifest, entry)
+    except pc_update.UpdateError as exc:
+        raise GemError(str(exc)) from exc
 
 
 def unpack_w2r(package: Path, destination: Path) -> Path:

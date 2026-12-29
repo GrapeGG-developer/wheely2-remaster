@@ -63,15 +63,34 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --onefile --windowed --name "Wheely.Remastered" --icon "assets\icons\wheely.ico" --paths . --hidden-import PIL._tkinter_finder --hidden-import PIL._imagingtk --add-data "assets\icons;assets\icons" launcher/launcher.py
 
-      - name: Build stable GEM Updater.exe without a console
+      - name: Build self-updating GEM Updater.exe without a console
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name "GEM.Updater" --icon "assets\icons\updater.ico" --paths . --add-data "assets\icons;assets\icons" updater/updater.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "GEM.Updater" --icon "assets\icons\updater.ico" --paths . --hidden-import PIL._tkinter_finder --hidden-import PIL._imagingtk --add-data "assets\icons;assets\icons" updater/updater.py
 
-      - name: Prepare release metadata
+      - name: Prepare release documentation
         run: |
-          Copy-Item updater/manifest.json dist/manifest.json
           Copy-Item docs/W2R_FORMAT.md dist/W2R_FORMAT.md
           Copy-Item docs/FLASH_FORMAT.md dist/FLASH_FORMAT.md
+
+      - name: Generate manifest from actual Windows assets
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          # The published manifest is only a template. Compute new URLs, sizes,
+          # and SHA-256 values after the Windows build; never copy an old updater
+          # hash. The uploaded manifest.json is the client's latest-release
+          # manifest; the raw template on main is not overwritten. This PC
+          # workflow does not build a new W2R, so retaining the published game
+          # entry is explicit. For a new 2.0.0 W2R, supply
+          # --game-package instead and add that asset to the release files.
+          python tools/prepare_pc_release.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --dist dist \
+            --license License.grp \
+            --template updater/manifest.json \
+            --output dist/manifest.json \
+            --allow-published-game \
+            --enable-self-update
 
       - name: Upload tagged release
         if: startsWith(github.ref, 'refs/tags/')

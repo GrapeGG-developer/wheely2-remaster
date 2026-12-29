@@ -11,7 +11,7 @@ wheely2-remaster/
 ├── engine/pc_license.py       # encrypted/authenticated g/s License.grp v1
 ├── launcher/launcher.py       # Neumorphism launcher and continuous license monitor
 ├── launcher/neo_ui.py         # soft-shadow Neumorphism widgets
-├── updater/updater.py         # separate stable GEM.Updater.exe
+├── updater/updater.py         # GEM.Updater.exe with explicit self-update support
 ├── pc_update.py               # shared safe download/package/update primitives
 ├── gem_native/                # native C SWF/License.grp header foundation
 ├── assets/icons/              # icons generated from the supplied car/GEM images
@@ -59,14 +59,19 @@ SWF ускоряет игровую логику; родной режим Wheely
 
 ## Обновления
 
-Обновления устанавливает только отдельный stable **`GEM.Updater.exe`**; он не
-обновляет сам себя. Лаунчер не скачивает и не заменяет engine/game/launcher
-самостоятельно.
+Обновления устанавливает отдельный **`GEM.Updater.exe`**; лаунчер не скачивает
+и не заменяет engine/game/launcher самостоятельно. Локальный draft updater `2.0.0`
+поддерживает self-update только через явный trusted top-level `updater` entry
+с `self_update: true`, HTTPS URL и настоящим SHA-256 нового EXE. Опубликованный
+stable manifest пока остаётся `self_update: false`; старый хеш published EXE
+нельзя использовать для новой локальной сборки. Клиенты 2.0.0 читают generated
+manifest через `releases/latest/download/manifest.json`, а raw template на `main`
+не перезаписывается.
 
 Если в manifest есть неустановленное обновление, или манифест недоступен, кнопка
 «Играть» блокируется. После установки updater лаунчер повторяет проверку.
-Поддерживаются engine, game, launcher, license и дополнительные компоненты из
-`components`/`files`. Подробности: [docs/UPDATER.md](docs/UPDATER.md).
+Поддерживаются engine, game, launcher, license, explicit updater и дополнительные
+компоненты из `components`/`files`. Подробности: [docs/UPDATER.md](docs/UPDATER.md).
 
 ## Безопасность пакетов и обновлений
 
@@ -76,8 +81,11 @@ SWF ускоряет игровую логику; родной режим Wheely
   ссылки; извлечение транзакционное.
 - Загрузки идут во временный файл, проверяются размером и SHA-256, затем
   атомарно заменяются.
-- `GEM.Updater.exe` (и legacy-имя `GEM Updater.exe`) исключены из всех update
-  plan и дополнительно проверяются перед заменой.
+- Generic `components`/`files` не могут заменять `GEM.Updater.exe` или legacy-имя
+  `GEM Updater.exe`; self-update разрешён только явному top-level `updater` entry.
+- Копированный helper ждёт старый процесс, повторно проверяет SHA-256, атомарно
+  заменяет EXE с rollback/path confinement, записывает state и перезапускает
+  новый updater.
 - При старте на Windows используются **DX12 → OpenGL → Vulkan**; последующие
   краши игры не вызывают цикл перезапусков.
 - GEM, launcher и updater собираются с `--windowed`; ядро получает перенаправленный
@@ -101,9 +109,13 @@ C-модуль проверяет License.grp header/size/alphabet и SWF signat
 `GEM.exe` → `Wheely.Remastered.exe` → `GEM.Updater.exe` → GitHub Release.
 PyInstaller hidden imports включают Pillow Tk backend для Neumorphism.
 
-После сборки обновите `updater/manifest.json` с версиями, URL и SHA-256 всех
-компонентов, включая `License.grp`; лаунчер читает его с
-`raw.githubusercontent.com`.
+Release preparation generates `dist/manifest.json` from the actual built files:
+URLs, sizes and SHA-256 values are calculated after the Windows build. The
+published `updater/manifest.json` is not edited by this workflow. The generated
+file is uploaded as the release's `manifest.json` asset for the latest-release
+URL. An unchanged published game package may be retained explicitly; a new 2.0.0 W2R package needs
+its own real asset, size and SHA-256. Publication or overwriting a release still
+requires separate approval; a local draft is not release approval.
 
 **Миграция:** пользователям старого `LFG.bin` release нужно один раз заменить
 полный PC-бандл на новую версию, поскольку новый launch path намеренно не

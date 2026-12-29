@@ -1,1 +1,1 @@
-"""Stable Wheely Remastered updater."""
+"""Wheely Remastered updater with explicit, hash-verified self-update support."""
