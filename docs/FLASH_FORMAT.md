@@ -33,10 +33,11 @@ game.flash
   "display": {
     "width": 640,
     "height": 480,
-    "fps": 60,
+    "fps": 35,
+    "render_target_fps": 60,
     "scale_mode": "show_all",
     "msaa": 4,
-    "backend": "vulkan"
+    "backend": "auto"
   },
   "mods_enabled": true,
   "debug_panel": true,
@@ -48,3 +49,8 @@ game.flash
   }
 }
 ```
+
+`display.fps` — родная частота таймлайна SWF. GEM Engine не передаёт его в
+`--frame-rate`, потому что это меняет скорость игровой логики.
+`render_target_fps` — только подсказка рендера. `backend: "auto"` позволяет
+GEM Engine выбрать доступный графический бэкенд.

@@ -2,6 +2,10 @@ assets/*.swf
 extracted_abc/
 dist/
 launcher/runtime/
+runtime/
+*.part
 __pycache__/
 *.pyc
+gem_native/gem
+gem_native/gem.exe
 .DS_Store

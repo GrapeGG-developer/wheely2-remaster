@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+env:
+  # Always build the PC bundle from a known GEM Engine release, never from
+  # whichever successful workflow happened to finish most recently.
+  GEM_ENGINE_TAG: gem-0.4.0
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -20,33 +25,66 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PyInstaller
-        run: pip install pyinstaller
+      - name: Run PC regression tests
+        run: python -m unittest discover -s tests -v
 
-      - name: Download our GEM Engine core (from GrapeGG-developer/gem-engine)
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller
+
+      - name: Download pinned GEM Engine core
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "gem_build" | Out-Null
-          $runs = Invoke-RestMethod "https://api.github.com/repos/GrapeGG-developer/gem-engine/actions/workflows/build-gem-core.yml/runs?status=success&per_page=1"
-          $runId = $runs.workflow_runs[0].id
-          if (-not $runId) { throw "No successful gem-engine build found" }
-          $arts = Invoke-RestMethod "https://api.github.com/repos/GrapeGG-developer/gem-engine/actions/runs/$runId/artifacts"
+          $remote = git ls-remote "https://github.com/GrapeGG-developer/gem-engine.git" "refs/tags/$env:GEM_ENGINE_TAG"
+          if (-not $remote) { throw "GEM Engine tag $env:GEM_ENGINE_TAG not found" }
+          $tagSha = ($remote -split '\s+')[0]
+          $runs = Invoke-RestMethod "https://api.github.com/repos/GrapeGG-developer/gem-engine/actions/workflows/build-gem-core.yml/runs?status=success&per_page=100"
+          $run = $runs.workflow_runs | Where-Object {
+            $_.head_sha -eq $tagSha -and $_.name -eq "Build GEM Engine Core (Windows x86_64)"
+          } | Select-Object -First 1
+          if (-not $run) { throw "No successful build for $env:GEM_ENGINE_TAG ($tagSha)" }
+          $arts = Invoke-RestMethod "https://api.github.com/repos/GrapeGG-developer/gem-engine/actions/runs/$($run.id)/artifacts"
           $art = $arts.artifacts | Where-Object { $_.name -eq "gem-core-win64" } | Select-Object -First 1
           if (-not $art) { throw "gem-core-win64 artifact not found" }
-          $headers = @{ Authorization = "Bearer ${{ github.token }}" }
+          $headers = @{
+            Authorization = "Bearer ${{ github.token }}"
+            Accept = "application/vnd.github+json"
+          }
           Invoke-WebRequest -Uri $art.archive_download_url -Headers $headers -OutFile "gem-core-win64.zip"
           Expand-Archive -Path "gem-core-win64.zip" -DestinationPath "gem_build" -Force
-          pyinstaller --onefile --console --name GEM --add-data "gem_build\gem_core.exe;." engine/gem.py
+          if (-not (Test-Path "gem_build\gem_core.exe")) { throw "gem_core.exe missing from artifact" }
+
+      - name: Build GEM.exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --console --name GEM --add-data "gem_build\gem_core.exe;." engine/gem.py
 
       - name: Build Wheely Remastered.exe
         run: |
-          pyinstaller --onefile --windowed --name "Wheely Remastered" launcher/launcher.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Wheely Remastered" launcher/launcher.py
 
-      - name: Upload to GitHub Release
+      - name: Prepare release metadata
+        run: |
+          Copy-Item updater/manifest.json dist/manifest.json
+          Copy-Item docs/W2R_FORMAT.md dist/W2R_FORMAT.md
+          Copy-Item docs/FLASH_FORMAT.md dist/FLASH_FORMAT.md
+
+      - name: Upload tagged release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/GEM.exe
             dist/Wheely Remastered.exe
             LFG.bin
+            dist/manifest.json
+            dist/W2R_FORMAT.md
+            dist/FLASH_FORMAT.md
           generate_release_notes: true
+
+      - name: Upload manual build artifacts
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheely2-remaster-windows-${{ github.run_id }}
+          path: dist/*

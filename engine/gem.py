@@ -1,16 +1,40 @@
 #!/usr/bin/env python3
-"""GEM Engine entrypoint (validates encrypted LFG.bin v2 + launches core)."""
+"""GEM Engine entrypoint.
+
+Validates the encrypted LFG.bin v2 file, unpacks W2R/Flash containers safely,
+and starts the native GEM core.  The core is a GUI process: its output is
+collected so startup graphics failures can be reported and retried safely.
+"""
+
+from __future__ import annotations
+
+import argparse
 import hashlib
 import hmac
+import json
+import os
+import platform
+import shutil
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 LFG_MAGIC = b"GEMLFG\x01"
 LFG_KEY = hashlib.sha256(b"GrapeScript-GEM-Engine-LFG-v2-Key").digest()
 EXPECTED_LICENSE = b"Wheely Remasterd by GrapeScript Corporation, Powered By GEM Engine"
+
+
+class GemError(Exception):
+    """An error that should be shown to the user without a traceback."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _xor_stream(data: bytes, key: bytes) -> bytes:
@@ -18,86 +42,328 @@ def _xor_stream(data: bytes, key: bytes) -> bytes:
 
 
 def verify_lfg_blob(blob: bytes) -> bool:
-    if len(blob) < len(LFG_MAGIC) + 2 + 32 or blob[: len(LFG_MAGIC)] != LFG_MAGIC:
+    """Verify the v2 header, payload length, HMAC, and payload."""
+    header_len = len(LFG_MAGIC) + 2
+    if len(blob) < header_len + 32 or blob[: len(LFG_MAGIC)] != LFG_MAGIC:
         return False
-    enc_len = struct.unpack("<H", blob[len(LFG_MAGIC) : len(LFG_MAGIC) + 2])[0]
-    if len(blob) != len(LFG_MAGIC) + 2 + enc_len + 32:
+    enc_len = struct.unpack("<H", blob[len(LFG_MAGIC) : header_len])[0]
+    if len(blob) != header_len + enc_len + 32:
         return False
-    body = blob[: len(LFG_MAGIC) + 2 + enc_len]
-    enc = blob[len(LFG_MAGIC) + 2 : len(LFG_MAGIC) + 2 + enc_len]
-    mac = blob[len(LFG_MAGIC) + 2 + enc_len :]
+    body = blob[: header_len + enc_len]
+    enc = blob[header_len : header_len + enc_len]
+    mac = blob[header_len + enc_len :]
     expected_mac = hmac.new(LFG_KEY, body, hashlib.sha256).digest()
     if not hmac.compare_digest(mac, expected_mac):
         return False
-    return _xor_stream(enc, LFG_KEY) == EXPECTED_LICENSE
+    return hmac.compare_digest(_xor_stream(enc, LFG_KEY), EXPECTED_LICENSE)
 
 
 def app_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    # When running from a source checkout, gem.py lives in engine/.
+    return Path(__file__).resolve().parent.parent
 
 
 def verify_lfg(search_dirs: list[Path]) -> Path | None:
-    for d in search_dirs:
-        candidate = d / "LFG.bin"
-        if candidate.exists() and verify_lfg_blob(candidate.read_bytes()):
-            return candidate
+    seen: set[Path] = set()
+    for directory in search_dirs:
+        try:
+            directory = directory.resolve()
+        except OSError:
+            continue
+        if directory in seen:
+            continue
+        seen.add(directory)
+        candidate = directory / "LFG.bin"
+        try:
+            if candidate.is_file() and verify_lfg_blob(candidate.read_bytes()):
+                return candidate
+        except OSError:
+            continue
     return None
 
 
 def find_core(base: Path) -> Path | None:
     meipass = Path(getattr(sys, "_MEIPASS", base))
-    for candidate in (
+    candidates = (
         meipass / "gem_core.exe",
+        meipass / "gem_core",
         base / "gem_core.exe",
+        base / "gem_core",
+        base / "runtime" / "engine" / "gem_core.exe",
         base / "runtime" / "engine" / "ruffle.exe",
         base / "ruffle.exe",
-    ):
-        if candidate.exists():
-            return candidate
+    )
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        except OSError:
+            continue
     return None
 
 
-def main() -> None:
-    if len(sys.argv) < 2:
-        print("GEM Engine cannot be launched directly.")
-        print("Usage: GEM.exe <path-to-game.w2r-or-game.swf>")
-        sys.exit(2)
+def _archive_name(info: zipfile.ZipInfo) -> PurePosixPath:
+    # ZIP specifications use '/', but reject backslash traversal as well.
+    name = info.filename.replace("\\", "/")
+    path = PurePosixPath(name)
+    if not name or path.is_absolute() or ".." in path.parts:
+        raise GemError(f"Unsafe path in package: {info.filename!r}")
+    if path.parts and (":" in path.parts[0] or path.parts[0] == ""):
+        raise GemError(f"Unsafe path in package: {info.filename!r}")
+    mode = info.external_attr >> 16
+    if stat.S_ISLNK(mode):
+        raise GemError(f"Symbolic links are not allowed in packages: {info.filename!r}")
+    return path
 
+
+def _extract_zip_members(archive: zipfile.ZipFile, destination: Path) -> None:
+    destination = destination.resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    for info in archive.infolist():
+        relative = _archive_name(info)
+        target = destination.joinpath(*relative.parts).resolve()
+        if target != destination and destination not in target.parents:
+            raise GemError(f"Package entry escapes destination: {info.filename!r}")
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(info, "r") as source, target.open("wb") as output:
+            shutil.copyfileobj(source, output, length=1024 * 1024)
+
+
+def extract_zip_safely(archive_path: Path, destination: Path) -> None:
+    """Extract into a temporary directory and replace destination only on success."""
+    destination = destination.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
+    backup: Path | None = None
+    try:
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            _extract_zip_members(archive, temporary)
+        if destination.exists():
+            backup = destination.with_name(f".{destination.name}.backup-{os.getpid()}")
+            if backup.exists():
+                shutil.rmtree(backup)
+            destination.replace(backup)
+        try:
+            temporary.replace(destination)
+        except Exception:
+            if backup is not None and backup.exists() and not destination.exists():
+                backup.replace(destination)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup)
+    except (zipfile.BadZipFile, OSError, GemError) as exc:
+        shutil.rmtree(temporary, ignore_errors=True)
+        if isinstance(exc, GemError):
+            raise
+        raise GemError(f"Cannot unpack {archive_path.name}: {exc}") from exc
+    except Exception as exc:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise GemError(f"Cannot unpack {archive_path.name}: {exc}") from exc
+
+
+def _read_manifest(archive: zipfile.ZipFile, name: str) -> dict:
+    try:
+        manifest = json.loads(archive.read(name).decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise GemError(f"Invalid {name} in {archive.filename}") from exc
+    if not isinstance(manifest, dict):
+        raise GemError(f"Invalid {name} in {archive.filename}")
+    return manifest
+
+
+def _verify_manifest_entry(archive: zipfile.ZipFile, manifest: dict, entry: str) -> None:
+    if not entry or PurePosixPath(entry).is_absolute() or ".." in PurePosixPath(entry).parts:
+        raise GemError(f"Invalid package entry: {entry!r}")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise GemError("Package manifest has no valid files table")
+    metadata = files.get(entry)
+    if not isinstance(metadata, dict):
+        raise GemError(f"Package manifest does not describe {entry}")
+    try:
+        data = archive.read(entry)
+    except KeyError as exc:
+        raise GemError(f"Package entry is missing: {entry}") from exc
+    if "size" in metadata and len(data) != metadata["size"]:
+        raise GemError(f"Size mismatch for {entry}")
+    expected = metadata.get("sha256")
+    if expected and not hmac.compare_digest(hashlib.sha256(data).hexdigest(), str(expected).lower()):
+        raise GemError(f"SHA-256 mismatch for {entry}")
+
+
+def unpack_w2r(package: Path, destination: Path) -> Path:
+    try:
+        with zipfile.ZipFile(package, "r") as archive:
+            manifest = _read_manifest(archive, "manifest.json")
+            if manifest.get("format") != "w2r":
+                raise GemError("Not a W2R package")
+            entry = manifest.get("entry", "game/game.swf")
+            if not isinstance(entry, str):
+                raise GemError("Invalid W2R entry")
+            _verify_manifest_entry(archive, manifest, entry)
+    except zipfile.BadZipFile as exc:
+        raise GemError(f"Damaged W2R package: {package.name}") from exc
+    extract_zip_safely(package, destination)
+    return destination.joinpath(*PurePosixPath(entry).parts)
+
+
+def unpack_flash(package: Path, destination: Path) -> tuple[Path, dict]:
+    try:
+        with zipfile.ZipFile(package, "r") as archive:
+            manifest = _read_manifest(archive, "gem.json")
+            if manifest.get("format") != "flash":
+                raise GemError("Not a GEM Flash container")
+            entry = manifest.get("entry", "core/game.swf")
+            if not isinstance(entry, str):
+                raise GemError("Invalid Flash entry")
+            _verify_manifest_entry(archive, manifest, entry)
+    except zipfile.BadZipFile as exc:
+        raise GemError(f"Damaged Flash container: {package.name}") from exc
+    extract_zip_safely(package, destination)
+    return destination.joinpath(*PurePosixPath(entry).parts), manifest
+
+
+def validate_swf(path: Path) -> None:
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(8)
+    except OSError as exc:
+        raise GemError(f"Cannot read game file: {path}") from exc
+    if len(header) != 8 or header[:3] not in (b"FWS", b"CWS", b"ZWS"):
+        raise GemError(f"Invalid SWF header: {path.name}")
+
+
+def _default_backends() -> tuple[str, ...]:
+    # DX12 avoids the Vulkan driver failure seen in remote-desktop sessions.
+    if platform.system() == "Windows":
+        return ("dx12", "gl", "vulkan")
+    return ("vulkan", "gl")
+
+
+def _graphics_failure(output: str) -> bool:
+    text = output.lower()
+    markers = (
+        "no compatible graphics",
+        "graphics device",
+        "gui controller should be created",
+        "couldn't create wgpu rendering backend",
+        "vulkan",
+        "wgpu",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _run_core(core: Path, target: Path, backend: str, extra_args: list[str], cwd: Path) -> tuple[int, str, float]:
+    command = [str(core), "--graphics", backend, *extra_args, str(target)]
+    started = time.monotonic()
+    try:
+        result = subprocess.run(
+            command,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise GemError(f"Cannot start GEM core: {exc}") from exc
+    output = result.stdout or ""
+    if output:
+        print(output, end="" if output.endswith("\n") else "\n")
+        sys.stdout.flush()
+    return result.returncode, output, time.monotonic() - started
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="GEM.exe", description="GEM Engine game launcher")
+    parser.add_argument("target", type=Path, help="game.swf, game.w2r, or game.flash")
+    parser.add_argument("--graphics", choices=("auto", "dx12", "gl", "vulkan"), default="auto")
+    parser.add_argument("--mode", choices=("legacy_swf", "flash_ultra"), default="legacy_swf")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
     base = app_dir()
-    target = Path(sys.argv[1]).resolve()
-    if not target.exists():
-        print(f"[GEM] Game file not found: {target}")
-        sys.exit(1)
+    try:
+        target = args.target.expanduser().resolve()
+        if not target.is_file():
+            raise GemError(f"Game file not found: {target}")
 
-    lfg = verify_lfg([target.parent, base, base.parent, base.parent.parent])
-    if lfg is None:
-        print("[GEM] License verification failed: valid encrypted LFG.bin v2 is missing or corrupted.")
+        lfg = verify_lfg((target.parent, base, base.parent, base.parent.parent, Path.cwd()))
+        if lfg is None:
+            raise GemError("License verification failed: valid encrypted LFG.bin v2 is missing or corrupted.", 3)
+
+        display_args: list[str] = []
+        suffix = target.suffix.lower()
+        if suffix == ".w2r":
+            game_dir = base / "runtime" / "game"
+            target = unpack_w2r(target, game_dir)
+        elif suffix == ".flash":
+            flash_dir = base / "runtime" / "flash"
+            target, manifest = unpack_flash(target, flash_dir)
+            if args.mode == "flash_ultra":
+                display = manifest.get("display", {})
+                if isinstance(display, dict):
+                    # Width/height are safe display hints.  Do not use --frame-rate:
+                    # overriding the SWF timeline rate changes gameplay speed.
+                    for key, option in (("width", "--width"), ("height", "--height")):
+                        value = display.get(key)
+                        if isinstance(value, (int, float)) and value > 0:
+                            display_args.extend((option, str(int(value))))
+        else:
+            validate_swf(target)
+
+        if not target.is_file():
+            raise GemError(f"Packaged game entry is missing: {target}")
+        validate_swf(target)
+        core = find_core(base)
+        if core is None:
+            raise GemError("Engine core binary not found.", 4)
+
+        print(f"[GEM] License v2 HMAC-SHA256 OK ({lfg})")
+        print(f"[GEM] Launching {target}")
+        backends = (args.graphics,) if args.graphics != "auto" else _default_backends()
+        last_code = 1
+        for index, backend in enumerate(backends):
+            try:
+                code, output, elapsed = _run_core(core, target, backend, display_args, base)
+            except GemError as exc:
+                print(f"[GEM] {exc}")
+                return exc.code
+            last_code = code or 1
+            if code == 0:
+                return 0
+            # Retry only likely startup/graphics failures.  A later game crash
+            # must not cause a loop of identical launches.
+            startup_failure = elapsed < 15 and not output.strip()
+            if index + 1 < len(backends) and (_graphics_failure(output) or startup_failure):
+                print(f"[GEM] Backend '{backend}' failed; trying {backends[index + 1]}...")
+                continue
+            print(f"[GEM] GEM core exited with code {code} (backend: {backend}).")
+            return code if code > 0 else 1
+        print("[GEM] All available graphics backends failed.")
+        return last_code or 1
+    except GemError as exc:
+        print(f"[GEM] ERROR: {exc}")
         if sys.stdin and sys.stdin.isatty():
             input("Press Enter to exit...")
-        sys.exit(3)
-
-    if target.suffix.lower() == ".w2r":
-        out_dir = base / "runtime" / "game"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(target, "r") as zf:
-            zf.extractall(out_dir)
-        target = out_dir / "game" / "game.swf"
-
-    core = find_core(base)
-    if core is None:
-        print("[GEM] Engine core binary not found.")
-        sys.exit(4)
-
-    print(f"[GEM] License v2 HMAC-SHA256 OK ({lfg})")
-    print(f"[GEM] Launching {target}")
-    for backend in ("vulkan", "dx12", "gl"):
-        res = subprocess.run([str(core), "--graphics", backend, str(target)], check=False)
-        if res.returncode == 0:
-            break
-        print(f"[GEM] Backend '{backend}' exited with code {res.returncode}, trying fallback...")
+        return exc.code
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        print(f"[GEM] ERROR: {exc}")
+        return 1
+    except Exception as exc:
+        # Malformed third-party packages should produce a readable launcher
+        # error rather than a Python traceback or a silently dead GUI.
+        print(f"[GEM] ERROR: {exc}")
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

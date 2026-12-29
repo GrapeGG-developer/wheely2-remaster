@@ -11,7 +11,9 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def convert(swf_path: Path, out_path: Path, title: str, version: str, fps: int, width: int, height: int, compat_mode: str = "legacy_swf") -> None:
+def convert(swf_path: Path, out_path: Path, title: str, version: str, fps: int, width: int, height: int, compat_mode: str = "legacy_swf", render_target_fps: int = 60) -> None:
+    if not 1 <= fps <= 120 or not 1 <= render_target_fps <= 240:
+        raise ValueError("Invalid timeline or render-target FPS")
     swf_data = swf_path.read_bytes()
     manifest = {
         "format": "flash",
@@ -27,9 +29,10 @@ def convert(swf_path: Path, out_path: Path, title: str, version: str, fps: int, 
             "width": width,
             "height": height,
             "fps": fps,
+            "render_target_fps": render_target_fps,
             "scale_mode": "show_all",
             "msaa": 4,
-            "backend": "vulkan",
+            "backend": "auto",
         },
         "mods_enabled": True,
         "debug_panel": True,
@@ -53,12 +56,13 @@ def main() -> None:
     p.add_argument("out", type=Path)
     p.add_argument("--title", default="Wheely 2 Remastered")
     p.add_argument("--version", default="0.2.0")
-    p.add_argument("--fps", type=int, default=60)
+    p.add_argument("--fps", type=int, default=35, help="Native SWF timeline rate")
+    p.add_argument("--render-target-fps", type=int, default=60)
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
     p.add_argument("--compat", choices=("legacy_swf", "nextgen"), default="legacy_swf")
     args = p.parse_args()
-    convert(args.swf, args.out, args.title, args.version, args.fps, args.width, args.height, args.compat)
+    convert(args.swf, args.out, args.title, args.version, args.fps, args.width, args.height, args.compat, args.render_target_fps)
 
 
 if __name__ == "__main__":

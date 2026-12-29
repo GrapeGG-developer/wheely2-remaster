@@ -1,45 +1,59 @@
-# Wheely 2 Remaster
+# Wheely 2 Remaster — PC / GEM Engine
 
-Ремастер классической Flash-игры **Wheely 2** на базе форка **Ruffle** с собственным форматом пакета **`.w2r`** и встроенной системой автообновления (движок + игра) через **GitHub Releases**.
+PC-версия ремастера классической Flash-игры **Wheely 2** на форке **Ruffle** с брендингом **GEM Engine · GrapeScript© Corporation**.
 
-## Структура проекта
+## Что входит в репозиторий
 
-```
+```text
 wheely2-remaster/
-├── docs/
-│   └── W2R_FORMAT.md       # Спецификация формата пакета .w2r
-├── tools/
-│   ├── swf_info.py         # Инспектор SWF (версия, FPS, теги, AS3)
-│   └── pack_w2r.py         # Сборка и распаковка .w2r с проверкой SHA-256
-├── updater/
-│   └── manifest.json       # Пример манифеста автообновлений (движок + игра)
-├── assets/                 # Локальный wheely-21.swf (не коммитится в git)
-└── .github/workflows/
-    └── release.yml         # Автосборка и публикация релизов на GitHub
+├── engine/gem.py              # GEM.exe entrypoint: LFG v2, W2R/.flash, graphics fallback
+├── launcher/launcher.py       # Windows dark-mode launcher and safe updater
+├── gem_native/                # native C SWF/LFG header foundation
+├── tools/                     # SWF, W2R and license utilities
+├── mods/ overrides/ levels/   # optional game content and overrides
+├── tests/test_pc.py           # PC regression tests (standard library only)
+├── updater/manifest.json      # engine/game update manifest
+└── .github/workflows/         # PC tests and Windows release build
 ```
 
-## Быстрый старт
+## Быстрый запуск из исходников
 
-### 1. Инспекция SWF
 ```bash
-python3 tools/swf_info.py assets/wheely-21.swf
+python3 -m unittest discover -s tests -v
+python3 engine/gem.py path/to/game.swf
 ```
 
-### 2. Сборка пакета `.w2r`
+Для собранной Windows-версии запускается `Wheely Remastered.exe`. Она проверяет `LFG.bin`, загружает обновления из GitHub Releases и запускает `GEM.exe`.
+
+## Режимы запуска
+
+- **Legacy SWF** — запускает извлечённый `game.swf`.
+- **Flash Ultra** — использует GEM `.flash` контейнер. Если готового контейнера нет, лаунчер создаёт его локально из текущего SWF.
+
+Важно: `--frame-rate` намеренно **не** передаётся в движок. Изменение кадра таймлайна SWF ускоряет игровую логику; родной режим Wheely 2 остаётся на 35 FPS, а 60 FPS является только подсказкой рендера.
+
+## Безопасность пакетов и обновлений
+
+- LFG v2 проверяется по сигнатуре, длине, HMAC-SHA256 и расшифрованной полезной нагрузке.
+- W2R/.flash архивы проверяются по манифесту, размеру и SHA-256 записи.
+- Распаковка ZIP отклоняет абсолютные пути, `..`, пути с дисками и символические ссылки.
+- Загрузки идут во временный файл и заменяют установленный файл только после проверки хеша.
+- Неудачное необязательное обновление не мешает запуску текущей версии.
+- При старте на Windows используются **DX12 → OpenGL → Vulkan**; последующие краши игры не вызывают цикл перезапусков.
+
+## Native C foundation
+
 ```bash
-python3 tools/pack_w2r.py pack assets/wheely-21.swf dist/wheely2-0.1.0.w2r --version 0.1.0
+cd gem_native
+make
+./gem ../assets/wheely-21-clean.swf ../LFG.bin
+make clean
 ```
 
-### 3. Проверка/распаковка пакета `.w2r`
-```bash
-python3 tools/pack_w2r.py verify dist/wheely2-0.1.0.w2r
-```
+C-модуль проверяет LFG header/length и SWF signature/header. Полная HMAC-проверка выполняется Python entrypoint.
 
-## Дорожная карта
-- [x] Загрузка и анализ `wheely-21.swf` (CWS v15, AS3, 35 FPS, 4003 тега)
-- [x] Спецификация формата `.w2r` и утилиты сборки/проверки
-- [x] Манифест и GitHub Actions workflow для автообновлений
-- [ ] Декомпиляция AS3 (`DoABC`) и извлечение ассетов (FFDec)
-- [ ] Форк Ruffle для Windows 10 с загрузчиком `.w2r` и встроенным апдейтером
-- [ ] Этап 1: 1:1 запуск в лаунчере с автообновлением
-- [ ] Этап 2: 60 FPS, HD-ассеты, правки уровней и новый контент
+## PC-релизы
+
+Тег `v*` запускает один Windows workflow: тесты → pinned `gem-engine` artifact → `GEM.exe` → `Wheely Remastered.exe` → GitHub Release.
+
+После сборки обновите `updater/manifest.json` с версией и SHA-256 `GEM.exe`; лаунчер читает его с `raw.githubusercontent.com`.
