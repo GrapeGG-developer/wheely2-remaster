@@ -12,7 +12,7 @@ permissions:
 env:
   # Always build the PC bundle from a known GEM Engine release, never from
   # whichever successful workflow happened to finish most recently.
-  GEM_ENGINE_TAG: gem-0.5.0
+  GEM_ENGINE_TAG: gem-0.6.0
 
 jobs:
   build-windows:
@@ -25,11 +25,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install build dependencies
+        run: python -m pip install pyinstaller pillow
+
       - name: Run PC regression tests
         run: python -m unittest discover -s tests -v
-
-      - name: Install PyInstaller
-        run: python -m pip install pyinstaller
 
       - name: Download pinned GEM Engine core
         shell: pwsh
@@ -55,13 +55,17 @@ jobs:
           Expand-Archive -Path "gem-core-win64.zip" -DestinationPath "gem_build" -Force
           if (-not (Test-Path "gem_build\gem_core.exe")) { throw "gem_core.exe missing from artifact" }
 
-      - name: Build GEM.exe
+      - name: Build GEM.exe without a console
         run: |
-          pyinstaller --noconfirm --clean --onefile --console --name GEM --add-data "gem_build\gem_core.exe;." engine/gem.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name GEM --icon "assets\icons\gem.ico" --paths . --add-data "gem_build\gem_core.exe;." --add-data "assets\icons;assets\icons" engine/gem.py
 
-      - name: Build Wheely Remastered.exe
+      - name: Build Wheely Remastered.exe without a console
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name "Wheely Remastered" launcher/launcher.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Wheely Remastered" --icon "assets\icons\wheely.ico" --paths . --hidden-import PIL._tkinter_finder --hidden-import PIL._imagingtk --add-data "assets\icons;assets\icons" launcher/launcher.py
+
+      - name: Build stable GEM Updater.exe without a console
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name "GEM Updater" --icon "assets\icons\updater.ico" --paths . --add-data "assets\icons;assets\icons" updater/updater.py
 
       - name: Prepare release metadata
         run: |
@@ -76,7 +80,8 @@ jobs:
           files: |
             dist/GEM.exe
             dist/Wheely Remastered.exe
-            LFG.bin
+            dist/GEM Updater.exe
+            License.grp
             dist/manifest.json
             dist/W2R_FORMAT.md
             dist/FLASH_FORMAT.md
@@ -87,4 +92,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheely2-remaster-windows-${{ github.run_id }}
-          path: dist/*
+          path: |
+            dist/*
+            License.grp

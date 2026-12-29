@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """GEM Engine entrypoint.
 
-Validates the encrypted LFG.bin v2 file, unpacks W2R/Flash containers safely,
-and starts the native GEM core.  The core is a GUI process: its output is
-collected so startup graphics failures can be reported and retried safely.
+Validates the encrypted 47 MiB License.grp file, unpacks W2R/Flash containers
+safely, and starts the native GEM core without creating a console window.  The
+core output is collected so startup graphics failures can be reported safely.
 """
 
 from __future__ import annotations
@@ -23,6 +23,19 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
+
+# The source tree and PyInstaller both use the engine package.  The fallback
+# keeps direct ``python engine/gem.py`` invocation working as well.
+try:
+    from engine import pc_license
+except ImportError:  # pragma: no cover - direct script execution fallback
+    import sys as _sys
+    _ROOT = Path(__file__).resolve().parent.parent
+    if str(_ROOT) not in _sys.path:
+        _sys.path.insert(0, str(_ROOT))
+    from engine import pc_license
+
+import pc_update
 
 LFG_MAGIC = b"GEMLFG\x01"
 LFG_KEY = hashlib.sha256(b"GrapeScript-GEM-Engine-LFG-v2-Key").digest()
@@ -66,22 +79,12 @@ def app_dir() -> Path:
 
 
 def verify_lfg(search_dirs: list[Path]) -> Path | None:
-    seen: set[Path] = set()
-    for directory in search_dirs:
-        try:
-            directory = directory.resolve()
-        except OSError:
-            continue
-        if directory in seen:
-            continue
-        seen.add(directory)
-        candidate = directory / "LFG.bin"
-        try:
-            if candidate.is_file() and verify_lfg_blob(candidate.read_bytes()):
-                return candidate
-        except OSError:
-            continue
-    return None
+    """Find and authenticate the mandatory License.grp (legacy LFG is ignored)."""
+    return pc_license.find_license(search_dirs)
+
+
+def verify_license(search_dirs: list[Path]) -> Path | None:
+    return verify_lfg(search_dirs)
 
 
 def find_core(base: Path) -> Path | None:
@@ -198,34 +201,16 @@ def _verify_manifest_entry(archive: zipfile.ZipFile, manifest: dict, entry: str)
 
 def unpack_w2r(package: Path, destination: Path) -> Path:
     try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _read_manifest(archive, "manifest.json")
-            if manifest.get("format") != "w2r":
-                raise GemError("Not a W2R package")
-            entry = manifest.get("entry", "game/game.swf")
-            if not isinstance(entry, str):
-                raise GemError("Invalid W2R entry")
-            _verify_manifest_entry(archive, manifest, entry)
-    except zipfile.BadZipFile as exc:
-        raise GemError(f"Damaged W2R package: {package.name}") from exc
-    extract_zip_safely(package, destination)
-    return destination.joinpath(*PurePosixPath(entry).parts)
+        return pc_update.extract_w2r_package(package, destination)
+    except pc_update.UpdateError as exc:
+        raise GemError(str(exc)) from exc
 
 
 def unpack_flash(package: Path, destination: Path) -> tuple[Path, dict]:
     try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _read_manifest(archive, "gem.json")
-            if manifest.get("format") != "flash":
-                raise GemError("Not a GEM Flash container")
-            entry = manifest.get("entry", "core/game.swf")
-            if not isinstance(entry, str):
-                raise GemError("Invalid Flash entry")
-            _verify_manifest_entry(archive, manifest, entry)
-    except zipfile.BadZipFile as exc:
-        raise GemError(f"Damaged Flash container: {package.name}") from exc
-    extract_zip_safely(package, destination)
-    return destination.joinpath(*PurePosixPath(entry).parts), manifest
+        return pc_update.extract_flash_package(package, destination)
+    except pc_update.UpdateError as exc:
+        raise GemError(str(exc)) from exc
 
 
 def validate_swf(path: Path) -> None:
@@ -258,6 +243,31 @@ def _graphics_failure(output: str) -> bool:
     return any(marker in text for marker in markers)
 
 
+def _emit(message: str) -> None:
+    """Write diagnostics without requiring a console (Pythonw has no stdout)."""
+    try:
+        if sys.stdout is not None:
+            print(message, end="" if message.endswith("\n") else "\n")
+            sys.stdout.flush()
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        log_dir = app_dir() / "runtime"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "gem.log").open("a", encoding="utf-8") as stream:
+            stream.write(message + ("" if message.endswith("\n") else "\n"))
+    except OSError:
+        pass
+
+
+def windows_no_console_kwargs() -> dict:
+    if os.name != "nt":
+        return {}
+    # CREATE_NO_WINDOW prevents a new console.  stdout remains a PIPE in
+    # _run_core, which also stops the Rust core's AttachConsole parent fallback.
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+
+
 def _run_core(core: Path, target: Path, backend: str, extra_args: list[str], cwd: Path) -> tuple[int, str, float]:
     command = [str(core), "--graphics", backend, *extra_args, str(target)]
     started = time.monotonic()
@@ -265,18 +275,19 @@ def _run_core(core: Path, target: Path, backend: str, extra_args: list[str], cwd
         result = subprocess.run(
             command,
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             errors="replace",
             check=False,
+            **windows_no_console_kwargs(),
         )
     except OSError as exc:
         raise GemError(f"Cannot start GEM core: {exc}") from exc
     output = result.stdout or ""
     if output:
-        print(output, end="" if output.endswith("\n") else "\n")
-        sys.stdout.flush()
+        _emit(output if output.endswith("\n") else output + "\n")
     return result.returncode, output, time.monotonic() - started
 
 
@@ -296,9 +307,11 @@ def main(argv: list[str] | None = None) -> int:
         if not target.is_file():
             raise GemError(f"Game file not found: {target}")
 
-        lfg = verify_lfg((target.parent, base, base.parent, base.parent.parent, Path.cwd()))
-        if lfg is None:
-            raise GemError("License verification failed: valid encrypted LFG.bin v2 is missing or corrupted.", 3)
+        # Only the game directory and the installation directory are trusted.
+        # Never search cwd or arbitrary ancestors for a license.
+        license_path = verify_lfg((target.parent, base, base / "runtime"))
+        if license_path is None:
+            raise GemError("License verification failed: valid License.grp is missing, corrupted, or not exactly 47 MiB.", 3)
 
         display_args: list[str] = []
         suffix = target.suffix.lower()
@@ -327,15 +340,15 @@ def main(argv: list[str] | None = None) -> int:
         if core is None:
             raise GemError("Engine core binary not found.", 4)
 
-        print(f"[GEM] License v2 HMAC-SHA256 OK ({lfg})")
-        print(f"[GEM] Launching {target}")
+        _emit(f"[GEM] License.grp encrypted/HMAC OK ({license_path})")
+        _emit(f"[GEM] Launching {target}")
         backends = (args.graphics,) if args.graphics != "auto" else _default_backends()
         last_code = 1
         for index, backend in enumerate(backends):
             try:
                 code, output, elapsed = _run_core(core, target, backend, display_args, base)
             except GemError as exc:
-                print(f"[GEM] {exc}")
+                _emit(f"[GEM] {exc}")
                 return exc.code
             last_code = code or 1
             if code == 0:
@@ -344,24 +357,22 @@ def main(argv: list[str] | None = None) -> int:
             # must not cause a loop of identical launches.
             startup_failure = elapsed < 15 and not output.strip()
             if index + 1 < len(backends) and (_graphics_failure(output) or startup_failure):
-                print(f"[GEM] Backend '{backend}' failed; trying {backends[index + 1]}...")
+                _emit(f"[GEM] Backend '{backend}' failed; trying {backends[index + 1]}...")
                 continue
-            print(f"[GEM] GEM core exited with code {code} (backend: {backend}).")
+            _emit(f"[GEM] GEM core exited with code {code} (backend: {backend}).")
             return code if code > 0 else 1
-        print("[GEM] All available graphics backends failed.")
+        _emit("[GEM] All available graphics backends failed.")
         return last_code or 1
     except GemError as exc:
-        print(f"[GEM] ERROR: {exc}")
-        if sys.stdin and sys.stdin.isatty():
-            input("Press Enter to exit...")
+        _emit(f"[GEM] ERROR: {exc}")
         return exc.code
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        print(f"[GEM] ERROR: {exc}")
+        _emit(f"[GEM] ERROR: {exc}")
         return 1
     except Exception as exc:
         # Malformed third-party packages should produce a readable launcher
         # error rather than a Python traceback or a silently dead GUI.
-        print(f"[GEM] ERROR: {exc}")
+        _emit(f"[GEM] ERROR: {exc}")
         return 1
 
 

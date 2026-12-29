@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import urllib.error
 import urllib.parse
@@ -24,7 +25,17 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from tkinter import scrolledtext
 
-LAUNCHER_VERSION = "1.6.0"
+if getattr(sys, "frozen", False):
+    _SOURCE_ROOT = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+else:
+    _SOURCE_ROOT = Path(__file__).resolve().parent.parent
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+import pc_update
+from engine import pc_license
+from launcher import neo_ui
+
+LAUNCHER_VERSION = pc_update.LAUNCHER_VERSION
 LFG_MAGIC = b"GEMLFG\x01"
 LFG_KEY = hashlib.sha256(b"GrapeScript-GEM-Engine-LFG-v2-Key").digest()
 EXPECTED_LICENSE = b"Wheely Remasterd by GrapeScript Corporation, Powered By GEM Engine"
@@ -36,9 +47,7 @@ else:
 
 DATA_DIR = APP_DIR / "runtime"
 STATE_FILE = DATA_DIR / "state.json"
-MANIFEST_URL = (
-    "https://raw.githubusercontent.com/GrapeGG-developer/wheely2-remaster/main/updater/manifest.json"
-)
+MANIFEST_URL = pc_update.DEFAULT_MANIFEST_URL
 
 
 class LauncherError(Exception):
@@ -109,26 +118,35 @@ def is_newer(remote: object, current: object) -> bool:
 
 
 def find_engine() -> Path | None:
-    candidates = (
-        DATA_DIR / "engine" / "GEM.exe",
-        APP_DIR / "GEM.exe",
-        DATA_DIR / "engine" / "ruffle.exe",
-        APP_DIR / "ruffle.exe",
-    )
-    installed: list[tuple[float, Path]] = []
-    for candidate in candidates:
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                installed.append((candidate.stat().st_mtime, candidate))
-        except OSError:
-            continue
-    if not installed:
-        return None
-    # An updater may leave an older GEM.exe beside the new runtime/engine copy.
-    return max(installed, key=lambda item: item[0])[1]
+    # runtime/engine is the canonical updater destination.  Do not let an old
+    # release-copy beside it win merely because its filesystem mtime is newer.
+    for directory in (DATA_DIR / "engine", APP_DIR):
+        candidates = (directory / "GEM.exe", directory / "ruffle.exe")
+        installed: list[tuple[float, Path]] = []
+        for candidate in candidates:
+            try:
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    installed.append((candidate.stat().st_mtime, candidate))
+            except OSError:
+                continue
+        if installed:
+            return max(installed, key=lambda item: item[0])[1]
+    return None
+
+
+def find_license(search_dirs: list[Path] | None = None) -> Path | None:
+    """Return only an authenticated, exact-size License.grp."""
+    directories = search_dirs or (APP_DIR, DATA_DIR)
+    return pc_license.find_license(directories)
 
 
 def find_lfg() -> Path | None:
+    """Compatibility name: new launches must use License.grp, never LFG.bin."""
+    return find_license()
+
+
+def find_legacy_lfg() -> Path | None:
+    """Legacy migration helper; deliberately not used by the launch path."""
     for candidate in (APP_DIR / "LFG.bin", DATA_DIR / "LFG.bin"):
         try:
             if candidate.is_file() and verify_lfg_blob(candidate.read_bytes()):
@@ -160,44 +178,10 @@ def _archive_path(info: zipfile.ZipInfo) -> PurePosixPath:
 
 
 def extract_zip_safely(archive_path: Path, destination: Path) -> None:
-    destination = destination.resolve()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
-    backup: Path | None = None
     try:
-        with zipfile.ZipFile(archive_path, "r") as archive:
-            for info in archive.infolist():
-                relative = _archive_path(info)
-                target = temporary.resolve().joinpath(*relative.parts).resolve()
-                if target != temporary.resolve() and temporary.resolve() not in target.parents:
-                    raise LauncherError(f"Package entry escapes destination: {info.filename!r}")
-                if info.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(info, "r") as source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output, length=1024 * 1024)
-        if destination.exists():
-            backup = destination.with_name(f".{destination.name}.backup-{os.getpid()}")
-            if backup.exists():
-                shutil.rmtree(backup)
-            destination.replace(backup)
-        try:
-            temporary.replace(destination)
-        except Exception:
-            if backup is not None and backup.exists() and not destination.exists():
-                backup.replace(destination)
-            raise
-        if backup is not None:
-            shutil.rmtree(backup)
-    except (zipfile.BadZipFile, OSError) as exc:
-        shutil.rmtree(temporary, ignore_errors=True)
-        raise LauncherError(f"Cannot unpack {archive_path.name}: {exc}") from exc
-    except Exception as exc:
-        shutil.rmtree(temporary, ignore_errors=True)
-        if isinstance(exc, LauncherError):
-            raise
-        raise LauncherError(f"Cannot unpack {archive_path.name}: {exc}") from exc
+        pc_update.extract_zip_safely(archive_path, destination)
+    except pc_update.UpdateError as exc:
+        raise LauncherError(str(exc)) from exc
 
 
 def _package_manifest(archive: zipfile.ZipFile, name: str = "manifest.json") -> dict:
@@ -233,33 +217,13 @@ def _verify_package_entry(archive: zipfile.ZipFile, manifest: dict, entry: str) 
 
 def extract_w2r_package(package: Path, destination: Path) -> Path:
     try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _package_manifest(archive)
-            if manifest.get("format") != "w2r":
-                raise LauncherError("Not a W2R package")
-            entry = manifest.get("entry", "game/game.swf")
-            if not isinstance(entry, str):
-                raise LauncherError("Invalid W2R entry")
-            _verify_package_entry(archive, manifest, entry)
-    except zipfile.BadZipFile as exc:
-        raise LauncherError(f"Damaged W2R package: {package.name}") from exc
-    extract_zip_safely(package, destination)
-    return destination.joinpath(*PurePosixPath(entry).parts)
+        return pc_update.extract_w2r_package(package, destination)
+    except pc_update.UpdateError as exc:
+        raise LauncherError(str(exc)) from exc
 
 
 def valid_flash_package(package: Path) -> bool:
-    try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _package_manifest(archive, "gem.json")
-            if manifest.get("format") != "flash":
-                return False
-            entry = manifest.get("entry", "core/game.swf")
-            if not isinstance(entry, str):
-                return False
-            _verify_package_entry(archive, manifest, entry)
-            return archive.read(entry)[:3] in (b"FWS", b"CWS", b"ZWS")
-    except (OSError, zipfile.BadZipFile, LauncherError):
-        return False
+    return pc_update.valid_flash_package(package)
 
 
 def package_version(package: Path) -> tuple[int, ...]:
@@ -275,50 +239,102 @@ class LauncherApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(f"Wheely Remastered · v{LAUNCHER_VERSION}")
-        self.root.geometry("660x440")
+        self.root.geometry("960x650")
         self.root.resizable(False, False)
-        self.root.configure(bg="#0a0f1c")
+        self.root.configure(bg=neo_ui.BG)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self._images: list = []
 
-        header = tk.Frame(root, bg="#111827", padx=20, pady=14)
-        header.pack(fill="x")
-        title_row = tk.Frame(header, bg="#111827")
-        title_row.pack(fill="x")
-        tk.Label(title_row, text="WHEELY REMASTERED", font=("Segoe UI", 14, "bold"), fg="#f8fafc", bg="#111827").pack(side="left")
-        tk.Label(title_row, text=f"Launcher v{LAUNCHER_VERSION}", font=("Consolas", 9), fg="#64748b", bg="#111827").pack(side="right")
+        background = neo_ui.background_image()
+        if background is not None:
+            self._images.append(background)
+            tk.Label(root, image=background, bg=neo_ui.BG, borderwidth=0).place(x=0, y=0)
 
-        badges = tk.Frame(header, bg="#111827", pady=6)
-        badges.pack(fill="x")
+        logo = neo_ui.photo_from_file(_SOURCE_ROOT / "assets" / "icons" / "gem.png", 68)
+        if logo is not None:
+            self._images.append(logo)
+            tk.Label(root, image=logo, bg=neo_ui.BG, borderwidth=0).place(x=43, y=20)
+
+        def label(text: str, x: int, y: int, size: int = 10, color: str = neo_ui.TEXT, bold: bool = False, anchor: str = "nw"):
+            widget = tk.Label(
+                root, text=text, font=("Segoe UI", size, "bold" if bold else "normal"),
+                fg=color, bg=neo_ui.BG, anchor=anchor, borderwidth=0,
+            )
+            widget.place(x=x, y=y, anchor=anchor)
+            return widget
+
+        label("WHEELY REMASTERED", 122, 25, 18, bold=True)
+        label("Neumorphism launcher · GrapeScript© Corporation", 124, 57, 10, neo_ui.MUTED)
+        label(f"v{LAUNCHER_VERSION}", 835, 31, 10, neo_ui.MUTED)
+        label("GEM ENGINE", 52, 120, 10, neo_ui.MUTED, True)
+
         self.gem_badge = tk.StringVar(value="GEM: —")
         self.game_badge = tk.StringVar(value="GAME: —")
-        self.lic_badge = tk.StringVar(value="LFG v2: —")
-        for variable, color in ((self.gem_badge, "#38bdf8"), (self.game_badge, "#a78bfa"), (self.lic_badge, "#4ade80")):
-            tk.Label(badges, textvariable=variable, font=("Consolas", 9, "bold"), fg=color, bg="#1e293b", padx=8, pady=3).pack(side="left", padx=(0, 8))
+        self.lic_badge = tk.StringVar(value="LICENSE.GRP: —")
+        for variable, x, width in ((self.gem_badge, 52, 190), (self.game_badge, 254, 190), (self.lic_badge, 456, 280)):
+            badge = tk.Label(
+                root, textvariable=variable, font=("Consolas", 9, "bold"), fg=neo_ui.TEXT,
+                bg="#dfe5ee", padx=10, pady=6, anchor="w", relief="flat", borderwidth=0,
+            )
+            badge.place(x=x, y=148, width=width, height=32)
 
+        label("РЕЖИМ ЗАПУСКА", 52, 199, 9, neo_ui.MUTED, True)
         self.engine_mode = tk.StringVar(value="legacy_swf")
-        mode_frame = tk.Frame(badges, bg="#111827")
-        mode_frame.pack(side="right")
-        for value, text in (("legacy_swf", "Legacy SWF"), ("flash_ultra", "Flash Ultra")):
-            tk.Radiobutton(mode_frame, text=text, value=value, variable=self.engine_mode, indicatoron=False, font=("Segoe UI", 8, "bold"), bg="#1e293b", fg="#94a3b8", selectcolor="#0284c7", activebackground="#334155", activeforeground="#f8fafc", relief="flat", padx=10, pady=3).pack(side="left", padx=(4, 0))
+        for value, text, x in (("legacy_swf", "Legacy SWF", 52), ("flash_ultra", "Flash Ultra", 205)):
+            tk.Radiobutton(
+                root, text=text, value=value, variable=self.engine_mode, indicatoron=False,
+                font=("Segoe UI", 9, "bold"), bg=neo_ui.BG, fg=neo_ui.MUTED,
+                selectcolor="#d4dce8", activebackground=neo_ui.BG, activeforeground=neo_ui.TEXT,
+                relief="flat", borderwidth=0, highlightthickness=0, padx=12, pady=5,
+            ).place(x=x, y=222, width=145, height=34)
+        label("Обновления устанавливает отдельный stable GEM Updater", 52, 270, 9, neo_ui.MUTED)
 
         self.status_var = tk.StringVar(value="Инициализация...")
-        self.status_label = tk.Label(root, textvariable=self.status_var, font=("Segoe UI", 10, "bold"), fg="#38bdf8", bg="#0a0f1c", anchor="w")
-        self.status_label.pack(fill="x", padx=20, pady=(12, 4))
+        self.status_label = tk.Label(
+            root, textvariable=self.status_var, font=("Segoe UI", 10, "bold"),
+            fg=neo_ui.ACCENT, bg=neo_ui.BG, anchor="w", borderwidth=0,
+        )
+        self.status_label.place(x=52, y=307, width=850, height=28)
 
-        self.log_box = scrolledtext.ScrolledText(root, height=14, bg="#060911", fg="#cbd5e1", font=("Consolas", 9), relief="flat", state="disabled", insertbackground="#38bdf8")
-        self.log_box.pack(fill="both", expand=True, padx=20, pady=4)
+        label("ДИАГНОСТИКА", 52, 388, 9, neo_ui.MUTED, True)
+        self.log_box = scrolledtext.ScrolledText(
+            root, height=7, wrap="word", bg="#f0f3f8", fg=neo_ui.TEXT,
+            font=("Consolas", 9), relief="flat", borderwidth=0, state="disabled",
+            insertbackground=neo_ui.ACCENT, selectbackground="#d5e2f5", selectforeground=neo_ui.TEXT,
+        )
+        self.log_box.place(x=52, y=416, width=856, height=132)
 
-        footer = tk.Frame(root, bg="#0a0f1c", padx=20, pady=12)
-        footer.pack(fill="x")
         self.auto_launch = tk.BooleanVar(value=True)
-        tk.Checkbutton(footer, text="Автозапуск после проверки", variable=self.auto_launch, bg="#0a0f1c", fg="#94a3b8", selectcolor="#1e293b", activebackground="#0a0f1c", activeforeground="#f8fafc", font=("Segoe UI", 9), command=self.save_auto_launch).pack(side="left")
-        tk.Button(footer, text="Закрыть", font=("Segoe UI", 9), bg="#1e293b", fg="#f8fafc", relief="flat", padx=16, pady=6, command=self.root.destroy).pack(side="right", padx=(8, 0))
-        self.play_btn = tk.Button(footer, text="ИГРАТЬ", font=("Segoe UI", 9, "bold"), bg="#22c55e", fg="#052e16", activebackground="#16a34a", relief="flat", padx=24, pady=6, state="disabled", command=self.launch_game)
-        self.play_btn.pack(side="right")
+        tk.Checkbutton(
+            root, text="Автозапуск после проверки", variable=self.auto_launch,
+            bg=neo_ui.BG, fg=neo_ui.MUTED, selectcolor=neo_ui.BG,
+            activebackground=neo_ui.BG, activeforeground=neo_ui.TEXT,
+            font=("Segoe UI", 9), relief="flat", borderwidth=0, highlightthickness=0,
+            command=self.save_auto_launch,
+        ).place(x=42, y=607, width=260, height=28)
+        self.play_btn = neo_ui.neo_button(root, "ИГРАТЬ", self.launch_game, width=180, height=58, accent=True)
+        self.play_btn.place(x=405, y=588)
+        self.play_btn.configure(state="disabled")
+        self.update_btn = neo_ui.neo_button(root, "ОБНОВИТЬ", self.open_updater, width=174, height=58)
+        self.update_btn.place(x=602, y=588)
+        self.close_btn = neo_ui.neo_button(root, "ЗАКРЫТЬ", self.close, width=142, height=58)
+        self.close_btn.place(x=798, y=588)
 
         self.engine_path: Path | None = None
         self.swf_path: Path | None = None
         self.game_process: subprocess.Popen | None = None
+        self.updater_process: subprocess.Popen | None = None
         self.state: dict = {}
+        self.license_path: Path | None = None
+        self.license_ok = False
+        self.update_pending = False
+        self.update_check_failed = False
+        self.pending_plan: list[dict] = []
+        self._closing_for_update = False
+        self._bootstrap_lock = threading.Lock()
+        self.license_monitor = pc_license.LicenseMonitor(APP_DIR / pc_license.LICENSE_NAME, self._license_changed, interval=3.0)
+        self.license_monitor.start()
+        threading.Thread(target=self._watch_update_exit, daemon=True).start()
         threading.Thread(target=self.bootstrap, daemon=True).start()
 
     def log(self, text: str) -> None:
@@ -335,7 +351,7 @@ class LauncherApp:
         except tk.TclError:
             pass
 
-    def set_status(self, text: str, color: str = "#38bdf8") -> None:
+    def set_status(self, text: str, color: str = neo_ui.ACCENT) -> None:
         def update() -> None:
             try:
                 self.status_var.set(text)
@@ -347,8 +363,190 @@ class LauncherApp:
         except tk.TclError:
             pass
 
+    def _retarget_license_monitor(self, path: Path | None) -> None:
+        desired = path or (APP_DIR / pc_license.LICENSE_NAME)
+        if self.license_monitor.path == desired:
+            return
+        self.license_monitor.stop()
+        self.license_monitor = pc_license.LicenseMonitor(desired, self._license_changed, interval=3.0)
+        self.license_monitor.start()
+
+    def _license_changed(self, valid: bool) -> None:
+        self.license_ok = bool(valid)
+        if not valid and self.game_process is not None and self.game_process.poll() is None:
+            # A license revocation/tamper during play takes effect immediately;
+            # do not leave an unauthorized game process running.
+            try:
+                self.game_process.terminate()
+            except OSError:
+                pass
+
+        def update() -> None:
+            try:
+                self.lic_badge.set("LICENSE.GRP: OK" if valid else "LICENSE.GRP: FAIL")
+                if not valid:
+                    self.status_var.set("Лицензия повреждена или отсутствует — запуск заблокирован")
+                    self.status_label.configure(fg=neo_ui.RED)
+                self.refresh_play_state()
+            except tk.TclError:
+                pass
+
+        try:
+            self.root.after(0, update)
+        except tk.TclError:
+            pass
+
+    def refresh_play_state(self) -> None:
+        running = self.game_process is not None and self.game_process.poll() is None
+        updating = self.updater_process is not None and self.updater_process.poll() is None
+        ready = bool(
+            self.license_ok
+            and not self.update_pending
+            and not self.update_check_failed
+            and self.engine_path is not None
+            and self.swf_path is not None
+            and not running
+            and not updating
+        )
+        try:
+            self.play_btn.configure(state="normal" if ready else "disabled")
+        except tk.TclError:
+            pass
+
+    def close(self) -> None:
+        self.license_monitor.stop()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def _watch_update_exit(self) -> None:
+        """Let the updater replace a running launcher executable safely."""
+        exit_file = DATA_DIR / "updater-exit"
+        while not self._closing_for_update:
+            try:
+                if exit_file.exists():
+                    self._closing_for_update = True
+                    self.license_monitor.stop()
+                    self.root.after(0, self.root.destroy)
+                    return
+            except (OSError, tk.TclError):
+                return
+            time.sleep(0.25)
+
+    def check_for_updates(self, timeout: float = 15) -> bool:
+        """Read the manifest without installing anything in the launcher."""
+        try:
+            manifest = pc_update.fetch_manifest(MANIFEST_URL, timeout=timeout)
+            license_entry = manifest.get("license")
+            if not isinstance(license_entry, dict) or not license_entry.get("url"):
+                raise pc_update.UpdateError("Manifest has no License.grp update entry")
+            state = load_state()
+            state.setdefault("launcher_version", LAUNCHER_VERSION)
+            plan = pc_update.find_pending_updates(manifest, APP_DIR, DATA_DIR, state)
+        except Exception as exc:
+            self.update_check_failed = True
+            self.pending_plan = []
+            self.log(f"[updater] Manifest check failed: {exc}")
+
+            def failed() -> None:
+                try:
+                    self.status_var.set("Не удалось проверить обновления — запуск заблокирован")
+                    self.status_label.configure(fg=neo_ui.RED)
+                    self.refresh_play_state()
+                except tk.TclError:
+                    pass
+            try:
+                self.root.after(0, failed)
+            except tk.TclError:
+                pass
+            return False
+
+        self.pending_plan = plan
+        self.update_pending = bool(plan)
+        self.update_check_failed = False
+        self.state = state
+        names = ", ".join(item["name"] for item in plan) or "none"
+        self.log(f"[updater] Pending components: {names}")
+
+        def checked() -> None:
+            try:
+                self.gem_badge.set(f"GEM: {state.get('engine_version', '0.0.0')}")
+                self.game_badge.set(f"GAME: {state.get('game_version', '0.0.0')}")
+                if plan:
+                    self.status_var.set("Доступно обновление: " + names + " — установите через GEM Updater")
+                    self.status_label.configure(fg=neo_ui.ACCENT)
+                else:
+                    self.status_var.set("Все компоненты актуальны")
+                    self.status_label.configure(fg=neo_ui.GREEN)
+                self.refresh_play_state()
+            except tk.TclError:
+                pass
+        try:
+            self.root.after(0, checked)
+        except tk.TclError:
+            pass
+        return not plan
+
+    def open_updater(self) -> None:
+        if self.updater_process is not None and self.updater_process.poll() is None:
+            return
+        if self.game_process is not None and self.game_process.poll() is None:
+            self.set_status("Закройте игру перед установкой обновления", neo_ui.ACCENT)
+            return
+        frozen_updater = APP_DIR / "GEM Updater.exe"
+        source_updater = _SOURCE_ROOT / "updater" / "updater.py"
+        if frozen_updater.is_file():
+            command = [str(frozen_updater)]
+        elif source_updater.is_file():
+            command = [sys.executable, str(source_updater)]
+        else:
+            self.set_status("GEM Updater.exe не найден — обновление недоступно", neo_ui.RED)
+            return
+        command.extend((
+            "--app-dir", str(APP_DIR), "--data-dir", str(DATA_DIR),
+            "--launcher-pid", str(os.getpid()),
+            "--launcher-exe", str(APP_DIR / "Wheely Remastered.exe"),
+        ))
+        self.update_pending = True
+        self.refresh_play_state()
+        self.set_status("Запуск stable GEM Updater...", neo_ui.ACCENT)
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=str(APP_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}),
+            )
+            self.updater_process = process
+            threading.Thread(target=self._watch_updater, args=(process,), daemon=True).start()
+        except OSError as exc:
+            self.updater_process = None
+            self.log(f"[updater] Cannot start: {exc}")
+            self.set_status(f"Не удалось запустить updater: {exc}", neo_ui.RED)
+
+    def _watch_updater(self, process: subprocess.Popen) -> None:
+        code = process.wait()
+
+        def finished() -> None:
+            try:
+                if self.updater_process is process:
+                    self.updater_process = None
+                if not self._closing_for_update:
+                    self.log(f"[updater] Exited with code {code}; checking components")
+                    self.refresh_play_state()
+                    threading.Thread(target=self.bootstrap, daemon=True).start()
+            except tk.TclError:
+                pass
+        try:
+            self.root.after(0, finished)
+        except tk.TclError:
+            pass
+
     def _head_check(self, url: str) -> None:
-        request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Wheely-Remastered/1.6"})
+        request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Wheely-Remastered/1.7"})
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 if response.status != 200:
@@ -359,97 +557,25 @@ class LauncherApp:
             raise
 
     def download_file(self, url: str, destination: Path, expected_sha256: str = "") -> None:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme != "https":
-            raise LauncherError("Updates require an HTTPS URL")
-        if expected_sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
-            raise LauncherError("Invalid SHA-256 in update manifest")
-        self.log(f"[updater] GET {url}")
-        self._head_check(url)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary_name = tempfile.mkstemp(prefix=destination.name + ".", suffix=".part", dir=destination.parent)
-        os.close(descriptor)
-        temporary = Path(temporary_name)
+        """Compatibility wrapper; all downloads use the shared safe implementation."""
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "Wheely-Remastered/1.6"})
-            with urllib.request.urlopen(request, timeout=30) as response, temporary.open("wb") as output:
-                shutil.copyfileobj(response, output, length=1024 * 1024)
-            if temporary.stat().st_size == 0:
-                raise LauncherError("Downloaded file is empty")
-            digest = sha256_file(temporary)
-            self.log(f"[updater] Downloaded {destination.name} ({temporary.stat().st_size / 1024 / 1024:.2f} MB) sha256={digest[:12]}…")
-            if expected_sha256 and not hmac.compare_digest(digest.lower(), expected_sha256.lower()):
-                raise LauncherError(f"SHA-256 mismatch: {digest[:12]} != {expected_sha256[:12]}")
-            os.replace(temporary, destination)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise UpdateSkipped("Asset disappeared during download; keeping current version") from exc
-            raise
-        finally:
-            temporary.unlink(missing_ok=True)
+            pc_update.download_file(url, destination, expected_sha256=expected_sha256)
+        except pc_update.UpdateSkipped as exc:
+            raise UpdateSkipped(str(exc)) from exc
+        except pc_update.UpdateError as exc:
+            raise LauncherError(str(exc)) from exc
 
     def fetch_manifest(self) -> dict:
-        request = urllib.request.Request(MANIFEST_URL, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
-        with urllib.request.urlopen(request, timeout=10) as response:
-            manifest = json.loads(response.read().decode("utf-8"))
-        if not isinstance(manifest, dict):
-            raise LauncherError("Invalid update manifest")
-        return manifest
+        try:
+            return pc_update.fetch_manifest(MANIFEST_URL)
+        except pc_update.UpdateError as exc:
+            raise LauncherError(str(exc)) from exc
 
     def update_engine(self, remote: dict, state: dict) -> str:
-        version = str(remote.get("version", ""))
-        url = remote.get("url")
-        current = str(state.get("engine_version", "0.0.0"))
-        if not version or not isinstance(url, str) or not url:
-            return current
-        if not is_newer(version, current) and find_engine() is not None:
-            return current
-        engine_dir = DATA_DIR / "engine"
-        engine_dir.mkdir(parents=True, exist_ok=True)
-        if url.lower().endswith(".exe"):
-            self.download_file(url, engine_dir / "GEM.exe", str(remote.get("sha256") or ""))
-        else:
-            archive = DATA_DIR / "downloads" / f"engine-{version}.zip"
-            self.download_file(url, archive, str(remote.get("sha256") or ""))
-            extract_zip_safely(archive, engine_dir)
-            nested = sorted(engine_dir.rglob("GEM.exe")) + sorted(engine_dir.rglob("ruffle.exe"))
-            if nested and nested[0].parent != engine_dir:
-                shutil.copy2(nested[0], engine_dir / nested[0].name)
-        installed = [engine_dir / "GEM.exe", engine_dir / "ruffle.exe"]
-        installed.extend(engine_dir.rglob("GEM.exe"))
-        installed.extend(engine_dir.rglob("ruffle.exe"))
-        if not any(candidate.is_file() and candidate.stat().st_size > 0 for candidate in installed):
-            raise LauncherError("Downloaded engine does not contain GEM.exe")
-        state["engine_version"] = version
-        save_state(state)
-        self.log(f"[updater] GEM updated: {current} -> {version}")
-        return version
+        raise LauncherError("Engine updates are mandatory through GEM Updater.exe")
 
     def update_game(self, remote: dict, state: dict) -> str:
-        version = str(remote.get("version", ""))
-        url = remote.get("url")
-        current = str(state.get("game_version", "0.0.0"))
-        if not version or not isinstance(url, str) or not url:
-            return current
-        if not is_newer(version, current) and valid_swf(DATA_DIR / "game" / "game" / "game.swf"):
-            return current
-        if url.lower().endswith(".w2r"):
-            package = DATA_DIR / "downloads" / f"game-{version}.w2r"
-            self.download_file(url, package, str(remote.get("sha256") or ""))
-            extracted = extract_w2r_package(package, DATA_DIR / "game")
-            if not valid_swf(extracted):
-                raise LauncherError("Downloaded W2R entry is not a valid SWF")
-        elif url.lower().endswith(".swf"):
-            target = DATA_DIR / "game" / "game" / "game.swf"
-            self.download_file(url, target, str(remote.get("sha256") or ""))
-            if not valid_swf(target):
-                raise LauncherError("Downloaded game is not a valid SWF")
-        else:
-            raise LauncherError("Unsupported game package URL")
-        state["game_version"] = version
-        save_state(state)
-        self.log(f"[updater] Game updated: {current} -> {version}")
-        return version
+        raise LauncherError("Game updates are mandatory through GEM Updater.exe")
 
     def ensure_game_swf(self) -> Path | None:
         current = DATA_DIR / "game" / "game" / "game.swf"
@@ -504,72 +630,82 @@ class LauncherApp:
         return target
 
     def bootstrap(self) -> None:
+        if not self._bootstrap_lock.acquire(blocking=False):
+            return
         try:
+            if self._closing_for_update:
+                return
             self.log(f"[debug] OS: {platform.system()} {platform.release()} ({platform.machine()})")
             self.log(f"[debug] APP_DIR: {APP_DIR}")
             state = load_state()
             state.setdefault("auto_launch", True)
+            state.setdefault("launcher_version", LAUNCHER_VERSION)
             self.state = state
             auto_launch = bool(state["auto_launch"])
-            engine_current = str(state.get("engine_version", "0.0.0"))
-            game_current = str(state.get("game_version", "0.0.0"))
             self.root.after(0, lambda value=auto_launch: self.auto_launch.set(value))
-            self.root.after(0, lambda: (self.gem_badge.set(f"GEM: {engine_current}"), self.game_badge.set(f"GAME: {game_current}")))
-
-            try:
-                self.set_status("Проверка обновлений...")
-                manifest = self.fetch_manifest()
-                for component, updater in (("engine", self.update_engine), ("game", self.update_game)):
-                    try:
-                        remote = manifest.get(component, {})
-                        if not isinstance(remote, dict):
-                            raise LauncherError(f"Invalid {component} update entry")
-                        updated = updater(remote, state)
-                        if component == "engine":
-                            engine_current = updated
-                        else:
-                            game_current = updated
-                    except UpdateSkipped as exc:
-                        self.log(f"[updater] {component}: {exc}")
-                    except Exception as exc:
-                        # A failed optional update must not prevent the existing
-                        # installation from starting.
-                        self.log(f"[updater] {component} update skipped: {exc}")
-                self.root.after(0, lambda: (self.gem_badge.set(f"GEM: {engine_current}"), self.game_badge.set(f"GAME: {game_current}")))
-            except Exception as exc:
-                self.log(f"[updater] Offline / manifest unavailable: {exc}")
-
-            license_path = find_lfg()
-            if license_path is None:
-                self.root.after(0, lambda: self.lic_badge.set("LFG v2: FAIL"))
-                self.log(f"[license] ERROR: valid encrypted LFG.bin v2 missing in {APP_DIR}")
-                self.set_status("Ошибка: не найден или повреждён LFG.bin v2", "#f87171")
-                return
-            self.root.after(0, lambda: self.lic_badge.set("LFG v2: OK"))
-            self.log(f"[license] HMAC-SHA256 OK ({license_path})")
+            self.set_status("Проверка лицензии и обновлений...", neo_ui.ACCENT)
 
             self.engine_path = find_engine()
             self.swf_path = self.ensure_game_swf()
-            if self.engine_path is None or self.swf_path is None:
-                self.log(f"[error] GEM={self.engine_path or 'missing'} | SWF={self.swf_path or 'missing'}")
-                self.set_status("Ошибка: отсутствуют файлы GEM.exe или game.swf", "#f87171")
-                return
-            self.set_status(f"Готово к запуску (GEM {engine_current} · Game {game_current})", "#4ade80")
-            self.log(f"[ready] {self.engine_path} -> {self.swf_path}")
-            self.root.after(0, lambda: self.play_btn.configure(state="normal"))
+            self.license_path = find_license()
+            self._retarget_license_monitor(self.license_path)
+            self.license_ok = self.license_path is not None and pc_license.verify_license(self.license_path)
+            if self.license_path is not None:
+                self.log(f"[license] License.grp encrypted/HMAC OK ({self.license_path})")
+            else:
+                self.log(f"[license] ERROR: valid License.grp missing in {APP_DIR} or {DATA_DIR}")
 
-            def maybe_auto_launch() -> None:
-                # Tk variables must be read on the GUI thread, not bootstrap's
-                # worker thread.
-                if self.auto_launch.get():
-                    self.launch_game()
+            # The launcher never installs updates itself.  It only reads the
+            # manifest and reports a pending plan to the stable updater.
+            self.check_for_updates()
 
-            self.root.after(500, maybe_auto_launch)
+            def finish() -> None:
+                try:
+                    self.lic_badge.set("LICENSE.GRP: OK" if self.license_ok else "LICENSE.GRP: FAIL")
+                    self.gem_badge.set(f"GEM: {self.state.get('engine_version', '0.0.0')}")
+                    self.game_badge.set(f"GAME: {self.state.get('game_version', '0.0.0')}")
+                    if not self.license_ok:
+                        self.status_var.set("Ошибка: License.grp отсутствует или повреждён")
+                        self.status_label.configure(fg=neo_ui.RED)
+                    elif self.update_pending:
+                        names = ", ".join(item["name"] for item in self.pending_plan) or "components"
+                        self.status_var.set("Обновление не установлено: " + names)
+                        self.status_label.configure(fg=neo_ui.ACCENT)
+                    elif self.update_check_failed:
+                        self.status_var.set("Проверка обновлений недоступна — запуск заблокирован")
+                        self.status_label.configure(fg=neo_ui.RED)
+                    elif self.engine_path is None or self.swf_path is None:
+                        self.status_var.set("Ошибка: отсутствуют GEM.exe или game.swf")
+                        self.status_label.configure(fg=neo_ui.RED)
+                    else:
+                        self.status_var.set("Готово к запуску · лицензия проверена · обновлений нет")
+                        self.status_label.configure(fg=neo_ui.GREEN)
+                        self.log(f"[ready] {self.engine_path} -> {self.swf_path}")
+                    self.refresh_play_state()
+                except tk.TclError:
+                    pass
+            self.root.after(0, finish)
+
+            ready = bool(
+                self.license_ok and not self.update_pending and not self.update_check_failed
+                and self.engine_path is not None and self.swf_path is not None
+            )
+            if ready:
+                def maybe_auto_launch() -> None:
+                    # Tk variables are read on the GUI thread.  launch_game
+                    # repeats all guards immediately before creating GEM.exe.
+                    if self.auto_launch.get() and not self._closing_for_update:
+                        self.launch_game()
+                self.root.after(500, maybe_auto_launch)
         except Exception as exc:
-            # Never leave the GUI stuck on 'Initialization...' after a corrupt
-            # state file, permission error, or malformed local package.
             self.log(f"[error] Initialization failed: {exc}")
-            self.set_status(f"Ошибка инициализации: {exc}", "#f87171")
+            self.set_status(f"Ошибка инициализации: {exc}", neo_ui.RED)
+            try:
+                self.root.after(0, self.refresh_play_state)
+            except tk.TclError:
+                pass
+        finally:
+            self._bootstrap_lock.release()
 
     def save_auto_launch(self) -> None:
         state = self.state if self.state else load_state()
@@ -579,15 +715,35 @@ class LauncherApp:
             save_state(state)
         except OSError as exc:
             self.log(f"[error] Cannot save auto-launch preference: {exc}")
-            self.set_status("Ошибка сохранения настройки автозапуска", "#f87171")
+            self.set_status("Ошибка сохранения настройки автозапуска", neo_ui.RED)
 
-    def launch_game(self) -> None:
+    def launch_game(self) -> bool:
+        # These guards are intentionally repeated at the process-creation
+        # boundary, not only in the background bootstrap thread.
+        if self.update_pending or self.update_check_failed:
+            self.log("[launch] BLOCKED: an update is pending or its manifest could not be checked")
+            self.set_status("Сначала установите обновление через GEM Updater", neo_ui.ACCENT)
+            self.refresh_play_state()
+            return False
+        if self.updater_process is not None and self.updater_process.poll() is None:
+            self.set_status("Идёт установка обновления — запуск заблокирован", neo_ui.ACCENT)
+            return False
+        # Re-read the remote manifest at the actual launch boundary.  A cached
+        # "no updates" result from window opening is not sufficient.
+        if not self.check_for_updates(timeout=8):
+            self.set_status("Обновление доступно или проверка недоступна — запуск заблокирован", neo_ui.ACCENT)
+            return False
+        if not self.license_ok or self.license_path is None or not pc_license.verify_license(self.license_path):
+            self.license_ok = False
+            self.log("[launch] BLOCKED: License.grp failed final verification")
+            self._license_changed(False)
+            return False
         if self.game_process is not None and self.game_process.poll() is None:
             self.log("[launch] Game is already running")
-            return
+            return False
         if not self.engine_path or not self.swf_path:
-            self.set_status("Ошибка: файлы игры ещё не готовы", "#f87171")
-            return
+            self.set_status("Ошибка: файлы игры ещё не готовы", neo_ui.RED)
+            return False
         mode = self.engine_mode.get()
         target = self.swf_path
         command = [str(self.engine_path), str(target)]
@@ -596,31 +752,37 @@ class LauncherApp:
                 target = self.ensure_flash_package()
             except (OSError, zipfile.BadZipFile, LauncherError) as exc:
                 self.log(f"[error] Cannot create Flash container: {exc}")
-                self.set_status("Ошибка создания Flash Ultra контейнера", "#f87171")
-                return
+                self.set_status("Ошибка создания Flash Ultra контейнера", neo_ui.RED)
+                return False
             if target is None:
-                self.set_status("Ошибка: нет game.swf для Flash Ultra", "#f87171")
-                return
+                self.set_status("Ошибка: нет game.swf для Flash Ultra", neo_ui.RED)
+                return False
             command = [str(self.engine_path), str(target), "--mode", "flash_ultra"]
         self.log(f"[launch] mode={mode} | exec: {self.engine_path.name} {target.name}")
         try:
             process = subprocess.Popen(
                 command,
                 cwd=str(APP_DIR),
+                stdin=subprocess.DEVNULL,
+                # A PIPE is important: the Rust core sees redirected stdout and
+                # does not attach itself to the parent console.
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
                 errors="replace",
+                **({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}),
             )
             self.game_process = process
             self.play_btn.configure(state="disabled")
             threading.Thread(target=self._read_game_output, args=(process,), daemon=True).start()
             threading.Thread(target=self._watch_game, args=(process,), daemon=True).start()
+            return True
         except Exception as exc:
             self.game_process = None
             self.log(f"[error] Launch failed: {exc}")
-            self.set_status("Ошибка запуска!", "#f87171")
-            self.play_btn.configure(state="normal")
+            self.set_status("Ошибка запуска!", neo_ui.RED)
+            self.refresh_play_state()
+            return False
 
     def _read_game_output(self, process: subprocess.Popen) -> None:
         if process.stdout is None:
@@ -639,12 +801,18 @@ class LauncherApp:
             try:
                 if self.game_process is process:
                     self.game_process = None
-                self.play_btn.configure(state="normal")
-                if code == 0:
-                    self.set_status("Игра закрыта. Готово к запуску", "#4ade80")
+                self.refresh_play_state()
+                if not self.license_ok:
+                    self.status_var.set("Лицензия недействительна — запуск заблокирован")
+                    self.status_label.configure(fg=neo_ui.RED)
+                elif self.update_pending or self.update_check_failed:
+                    self.status_var.set("Запуск заблокирован до установки обновлений")
+                    self.status_label.configure(fg=neo_ui.ACCENT)
+                elif code == 0:
+                    self.set_status("Игра закрыта. Готово к запуску", neo_ui.GREEN)
                 else:
                     self.log(f"[error] GEM exited with code {code}; see the log above")
-                    self.set_status(f"GEM завершился с ошибкой (код {code})", "#f87171")
+                    self.set_status(f"GEM завершился с ошибкой (код {code})", neo_ui.RED)
             except tk.TclError:
                 pass
         try:

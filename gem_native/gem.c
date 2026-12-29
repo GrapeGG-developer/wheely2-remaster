@@ -5,35 +5,69 @@
 
 /*
  * GEM Native Engine (C foundation)
- * - Validates the LFG.bin v2 header and payload length.
+ * - Checks the License.grp container shape and its g/s-only representation.
  * - Parses FWS/CWS/ZWS SWF headers without starting Ruffle.
- * The Python launcher performs the full HMAC-SHA256 verification.
+ * The Python launcher/engine performs full encrypted-payload HMAC verification.
  */
 
-static const unsigned char LFG_MAGIC[7] = {'G', 'E', 'M', 'L', 'F', 'G', 0x01};
+#define GRP_EXPECTED_SIZE 49283072L /* exactly 47 MiB */
 
-static int check_lfg(const char *path) {
+static unsigned char decode_gs_byte(const char *encoded) {
+    unsigned char value = 0;
+    int i;
+    for (i = 0; i < 8; ++i) {
+        if (encoded[i] != 'g' && encoded[i] != 's') return 0;
+        value = (unsigned char)((value << 1) | (encoded[i] == 's' ? 1 : 0));
+    }
+    return value;
+}
+
+static int check_grp(const char *path) {
     FILE *f = fopen(path, "rb");
-    unsigned char hdr[9];
+    unsigned char buffer[8192];
+    char header[25 * 8 + 1];
+    static const unsigned char magic[5] = {'G', 'R', 'P', '1', 1};
     size_t n;
-    uint16_t enc_len;
     long file_len;
+    int i;
 
     if (!f) return 0;
-    n = fread(hdr, 1, sizeof(hdr), f);
-    if (n != sizeof(hdr) || memcmp(hdr, LFG_MAGIC, sizeof(LFG_MAGIC)) != 0) {
+    if (fseek(f, 0, SEEK_END) != 0 || (file_len = ftell(f)) != GRP_EXPECTED_SIZE ||
+        fseek(f, 0, SEEK_SET) != 0) {
         fclose(f);
         return 0;
     }
-    enc_len = (uint16_t)hdr[7] | ((uint16_t)hdr[8] << 8);
-    if (fseek(f, 0, SEEK_END) != 0) {
+    n = fread(header, 1, sizeof(header) - 1, f);
+    if (n != sizeof(header) - 1) {
         fclose(f);
         return 0;
     }
-    file_len = ftell(f);
+    header[n] = '\0';
+    for (i = 0; i < 5; ++i) {
+        if (decode_gs_byte(header + i * 8) != magic[i]) {
+            fclose(f);
+            return 0;
+        }
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 0;
+    }
+    while ((n = fread(buffer, 1, sizeof(buffer), f)) > 0) {
+        size_t j;
+        for (j = 0; j < n; ++j) {
+            if (buffer[j] != 'g' && buffer[j] != 's') {
+                fclose(f);
+                return 0;
+            }
+        }
+    }
+    if (ferror(f)) {
+        fclose(f);
+        return 0;
+    }
     fclose(f);
-    /* magic + uint16 length + encrypted payload + HMAC-SHA256 */
-    return enc_len > 0 && file_len == (long)(sizeof(hdr) + enc_len + 32);
+    return 1;
 }
 
 static int inspect_swf_header(const char *path) {
@@ -77,22 +111,22 @@ static int inspect_swf_header(const char *path) {
 
 int main(int argc, char **argv) {
     const char *swf_path;
-    const char *lfg_path;
+    const char *license_path;
 
     if (argc < 2) {
         fprintf(stderr, "GEM Native Engine cannot be launched directly.\n");
-        fprintf(stderr, "Usage: %s <game.swf> [LFG.bin]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <game.swf> [License.grp]\n", argv[0]);
         return 2;
     }
 
     swf_path = argv[1];
-    lfg_path = (argc >= 3) ? argv[2] : "LFG.bin";
-    if (!check_lfg(lfg_path)) {
-        fprintf(stderr, "[GEM-C] License header check failed: %s\n", lfg_path);
+    license_path = (argc >= 3) ? argv[2] : "License.grp";
+    if (!check_grp(license_path)) {
+        fprintf(stderr, "[GEM-C] License.grp header/alphabet check failed: %s\n", license_path);
         return 3;
     }
 
-    printf("[GEM-C] License header OK (%s)\n", lfg_path);
-    printf("[GEM-C] Engine foundation v0.1.0 (native C SWF core)\n");
+    printf("[GEM-C] License.grp header OK (%s)\n", license_path);
+    printf("[GEM-C] Engine foundation v0.2.0 (native C SWF core)\n");
     return inspect_swf_header(swf_path);
 }

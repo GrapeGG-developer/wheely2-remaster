@@ -20,7 +20,7 @@ jobs:
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
       - name: Compile Python sources
-        run: python -m compileall -q engine launcher tools tests
+        run: python -m compileall -q engine launcher updater tools tests pc_update.py
       - name: Build and smoke-test native C foundation
         if: runner.os == 'Linux'
         working-directory: gem_native
@@ -29,6 +29,6 @@ jobs:
           make clean
           make
           python3 -c 'import struct; body=bytes((8,0,0,35,1,0)); open("test.swf","wb").write(b"FWS"+bytes((15,))+struct.pack("<I",8+len(body))+body)'
-          ./gem test.swf ../LFG.bin
+          ./gem test.swf ../License.grp
           rm -f test.swf
           make clean

@@ -29,6 +29,9 @@ launcher = load_module("launcher_under_test", "launcher/launcher.py")
 swf_mod = load_module("swf_mod_under_test", "tools/swf_mod.py")
 pack_w2r = load_module("pack_w2r_under_test", "tools/pack_w2r.py")
 flash_converter = load_module("flash_converter_under_test", "tools/swf_to_flash.py")
+pc_license = load_module("pc_license_under_test", "engine/pc_license.py")
+pc_update = load_module("pc_update_under_test", "pc_update.py")
+updater_mod = load_module("updater_under_test", "updater/updater.py")
 
 
 def synthetic_swf(signature: bytes = b"FWS", body: bytes | None = None) -> bytes:
@@ -40,17 +43,33 @@ def synthetic_swf(signature: bytes = b"FWS", body: bytes | None = None) -> bytes
 
 
 class LicenseTests(unittest.TestCase):
-    def test_both_pc_entrypoints_accept_valid_v2_license(self) -> None:
-        blob = (ROOT / "LFG.bin").read_bytes()
-        self.assertTrue(gem.verify_lfg_blob(blob))
-        self.assertTrue(launcher.verify_lfg_blob(blob))
+    def test_grp_is_exact_size_gs_only_and_authenticated(self) -> None:
+        path = ROOT / "License.grp"
+        data = path.read_bytes()
+        self.assertEqual(len(data), 47 * 1024 * 1024)
+        self.assertEqual(set(data), {ord("g"), ord("s")})
+        self.assertTrue(pc_license.verify_license(path))
+        self.assertEqual(gem.verify_lfg([ROOT]), path)
 
-    def test_tampering_and_truncation_are_rejected(self) -> None:
-        blob = bytearray((ROOT / "LFG.bin").read_bytes())
-        blob[-1] ^= 1
-        self.assertFalse(gem.verify_lfg_blob(bytes(blob)))
-        self.assertFalse(launcher.verify_lfg_blob(bytes(blob)))
-        self.assertFalse(gem.verify_lfg_blob(bytes(blob[:-2])))
+    def test_grp_round_trip_and_tampering_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "License.grp"
+            pc_license.create_license(path, size=4096, nonce=b"0" * 16)
+            data = path.read_bytes()
+            self.assertEqual(len(data), 4096)
+            self.assertTrue(pc_license.verify_license(path, expected_size=4096))
+            self.assertEqual(pc_license.decode_binary(pc_license.encode_binary(b"GEM")), b"GEM")
+            changed = bytearray(data)
+            changed[100] = ord("g") if changed[100] == ord("s") else ord("s")
+            self.assertFalse(pc_license.verify_license_bytes(bytes(changed), expected_size=4096))
+            self.assertFalse(pc_license.verify_license_bytes(data[:-2], expected_size=4096))
+
+    def test_legacy_lfg_is_not_a_launch_license(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "LFG.bin").write_bytes((ROOT / "LFG.bin").read_bytes())
+            self.assertIsNone(gem.verify_lfg([root]))
+            self.assertIsNone(pc_license.find_license([root], expected_size=107))
 
 
 class PackageTests(unittest.TestCase):
@@ -187,7 +206,6 @@ class LaunchTests(unittest.TestCase):
             root = Path(temporary)
             game = root / "game.swf"
             game.write_bytes(synthetic_swf())
-            (root / "LFG.bin").write_bytes((ROOT / "LFG.bin").read_bytes())
             core = root / "gem_core.exe"
             core.write_bytes(b"fake core")
             calls = []
@@ -200,6 +218,7 @@ class LaunchTests(unittest.TestCase):
 
             with (
                 mock.patch.object(gem, "app_dir", return_value=root),
+                mock.patch.object(gem, "verify_lfg", return_value=ROOT / "License.grp"),
                 mock.patch.object(gem, "find_core", return_value=core),
                 mock.patch.object(gem.platform, "system", return_value="Windows"),
                 mock.patch.object(gem.subprocess, "run", side_effect=fake_run),
@@ -223,7 +242,6 @@ class LaunchTests(unittest.TestCase):
             with zipfile.ZipFile(package, "w") as archive:
                 archive.writestr("gem.json", json.dumps(manifest))
                 archive.writestr("core/game.swf", swf_data)
-            (root / "LFG.bin").write_bytes((ROOT / "LFG.bin").read_bytes())
             core = root / "gem_core.exe"
             core.write_bytes(b"fake core")
             calls = []
@@ -234,6 +252,7 @@ class LaunchTests(unittest.TestCase):
 
             with (
                 mock.patch.object(gem, "app_dir", return_value=root),
+                mock.patch.object(gem, "verify_lfg", return_value=ROOT / "License.grp"),
                 mock.patch.object(gem, "find_core", return_value=core),
                 mock.patch.object(gem.platform, "system", return_value="Windows"),
                 mock.patch.object(gem.subprocess, "run", side_effect=fake_run),
@@ -249,6 +268,116 @@ class LaunchTests(unittest.TestCase):
             path.write_bytes(b"NOPE")
             with self.assertRaises(gem.GemError):
                 gem.validate_swf(path)
+
+    def test_missing_grp_blocks_core_even_with_legacy_lfg(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            game = root / "game.swf"
+            game.write_bytes(synthetic_swf())
+            (root / "LFG.bin").write_bytes((ROOT / "LFG.bin").read_bytes())
+            with (
+                mock.patch.object(gem, "app_dir", return_value=root),
+                mock.patch.object(gem.subprocess, "run") as run,
+            ):
+                self.assertEqual(gem.main([str(game)]), 3)
+            run.assert_not_called()
+
+    def test_windows_core_creation_requests_no_console(self) -> None:
+        with (
+            mock.patch.object(gem.os, "name", "nt"),
+            mock.patch.object(gem.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True),
+        ):
+            self.assertEqual(gem.windows_no_console_kwargs(), {"creationflags": 0x08000000})
+
+
+class LaunchGuardTests(unittest.TestCase):
+    def test_pending_update_blocks_process_creation(self) -> None:
+        app = object.__new__(launcher.LauncherApp)
+        app.update_pending = True
+        app.update_check_failed = False
+        app.game_process = None
+        app.updater_process = None
+        app.log = mock.Mock()
+        app.set_status = mock.Mock()
+        app.refresh_play_state = mock.Mock()
+        with mock.patch.object(launcher.subprocess, "Popen") as popen:
+            self.assertFalse(app.launch_game())
+        popen.assert_not_called()
+
+    def test_invalid_license_blocks_process_creation(self) -> None:
+        app = object.__new__(launcher.LauncherApp)
+        app.update_pending = False
+        app.update_check_failed = False
+        app.updater_process = None
+        app.game_process = None
+        app.check_for_updates = mock.Mock(return_value=True)
+        app.license_ok = True
+        app.license_path = ROOT / "License.grp"
+        app.log = mock.Mock()
+        app.set_status = mock.Mock()
+        app._license_changed = mock.Mock()
+        with (
+            mock.patch.object(launcher.pc_license, "verify_license", return_value=False),
+            mock.patch.object(launcher.subprocess, "Popen") as popen,
+        ):
+            self.assertFalse(app.launch_game())
+        popen.assert_not_called()
+
+
+class UpdatePlanTests(unittest.TestCase):
+    def test_updater_is_excluded_from_manifest_entries(self) -> None:
+        manifest = {
+            "updater": {"url": "https://example.invalid/GEM%20Updater.exe"},
+            "components": {
+                "GEM Updater.exe": {"url": "https://example.invalid/updater", "path": "GEM Updater.exe"},
+                "assets/readme.txt": {"url": "https://example.invalid/readme", "path": "assets/readme.txt"},
+            },
+        }
+        self.assertEqual([name for name, _ in pc_update.iter_update_entries(manifest)], ["assets/readme.txt"])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaises(pc_update.UpdateError):
+                pc_update.update_target("asset", {"url": "https://example.invalid/x", "path": "GEM Updater.exe"}, root, root / "runtime")
+
+    def test_pending_plan_detects_newer_and_repairs_changed_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = root / "runtime"
+            target = data / "engine" / "GEM.exe"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"new engine")
+            digest = hashlib.sha256(b"new engine").hexdigest()
+            entry = {"version": "2.0.0", "url": "https://example.invalid/GEM.exe", "sha256": digest}
+            state = {"engine_version": "1.0.0"}
+            self.assertEqual(pc_update.find_pending_updates({"engine": entry}, root, data, state)[0]["name"], "engine")
+            state = {"engine_version": "2.0.0", "components": {"engine": {"version": "2.0.0", "sha256": digest}}}
+            self.assertEqual(pc_update.find_pending_updates({"engine": entry}, root, data, state), [])
+            target.write_bytes(b"tampered")
+            self.assertEqual(pc_update.find_pending_updates({"engine": entry}, root, data, state)[0]["reason"], "changed")
+
+    def test_game_package_payload_tampering_is_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = root / "runtime"
+            game_swf = data / "game" / "game" / "game.swf"
+            game_swf.parent.mkdir(parents=True)
+            game_swf.write_bytes(synthetic_swf())
+            package_hash = hashlib.sha256(b"package").hexdigest()
+            payload_hash = hashlib.sha256(game_swf.read_bytes()).hexdigest()
+            entry = {"version": "1.0.0", "url": "https://example.invalid/game.w2r", "sha256": package_hash}
+            state = {"game_version": "1.0.0"}
+            pc_update.record_installed(state, "game", entry, payload_sha256=payload_hash)
+            manifest = {"game": entry}
+            self.assertEqual(pc_update.find_pending_updates(manifest, root, data, state), [])
+            game_swf.write_bytes(synthetic_swf(body=b"different"))
+            self.assertEqual(pc_update.find_pending_updates(manifest, root, data, state)[0]["name"], "game")
+
+    def test_manager_refuses_to_replace_its_own_executable_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manager = updater_mod.UpdateManager(app_dir=root, data_dir=root / "runtime")
+            with self.assertRaises(updater_mod.pc_update.UpdateError):
+                manager._assert_not_self(root / "GEM Updater.exe")
 
 
 class LauncherHelperTests(unittest.TestCase):

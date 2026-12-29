@@ -1,0 +1,1 @@
+"""Stable Wheely Remastered updater."""
