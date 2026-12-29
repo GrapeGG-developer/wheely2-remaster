@@ -297,7 +297,7 @@ class LaunchTests(unittest.TestCase):
                 mock.patch.object(gem.sys, "frozen", True, create=True),
                 mock.patch.object(gem.sys, "executable", str(executable)),
             ):
-                self.assertEqual(gem.app_dir(), root)
+                self.assertEqual(gem.app_dir(), root.resolve())
 
 
 class LaunchGuardTests(unittest.TestCase):
