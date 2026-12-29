@@ -29,7 +29,15 @@ jobs:
         run: python -m pip install pyinstaller pillow
 
       - name: Run PC regression tests
-        run: python -m unittest discover -s tests -v
+        # GitHub's Windows temporary directory can contain an 8.3 alias such as
+        # C:\Users\RUNNER~1. Use the runner's long D:\a path so the intentional
+        # symlink/alias rejection in the updater tests is exercised correctly.
+        env:
+          TEMP: D:\a\_temp\wheely2-pc-tests
+          TMP: D:\a\_temp\wheely2-pc-tests
+        run: |
+          New-Item -ItemType Directory -Force -Path "D:\a\_temp\wheely2-pc-tests" | Out-Null
+          python -m unittest discover -s tests -v
 
       - name: Download pinned GEM Engine core
         shell: pwsh
