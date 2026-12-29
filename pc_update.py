@@ -25,8 +25,12 @@ from pathlib import Path, PurePosixPath
 DEFAULT_MANIFEST_URL = "https://raw.githubusercontent.com/GrapeGG-developer/wheely2-remaster/main/updater/manifest.json"
 LAUNCHER_VERSION = "1.7.0"
 UPDATER_VERSION = "1.0.0"
+LAUNCHER_EXE_NAME = "Wheely.Remastered.exe"
+UPDATER_EXE_NAME = "GEM.Updater.exe"
+LEGACY_LAUNCHER_EXE_NAME = "Wheely Remastered.exe"
+LEGACY_UPDATER_EXE_NAME = "GEM Updater.exe"
 STANDARD_COMPONENTS = ("engine", "game", "launcher", "license")
-UPDATER_NAMES = {"updater", "gem updater.exe", "wheely updater.exe"}
+UPDATER_NAMES = {"updater", "gem updater.exe", "gem.updater.exe", "wheely updater.exe"}
 
 
 class UpdateError(Exception):
@@ -361,7 +365,10 @@ def update_target(name: str, entry: dict, app_dir: Path, data_dir: Path) -> tupl
             return data_dir / "engine", "engine-package"
         return data_dir / "engine" / "GEM.exe", "file"
     if name == "launcher":
-        return app_dir / "Wheely Remastered.exe", "file"
+        # GitHub release assets normalize spaces to dots.  Use the dotted
+        # canonical name for new installs; the updater can replace a legacy
+        # spaced executable during the one-time migration.
+        return app_dir / LAUNCHER_EXE_NAME, "file"
     if name == "license":
         return app_dir / "License.grp", "file"
     if name == "game":

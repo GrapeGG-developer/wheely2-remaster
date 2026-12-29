@@ -340,14 +340,25 @@ class UpdatePlanTests(unittest.TestCase):
             "updater": {"url": "https://example.invalid/GEM%20Updater.exe"},
             "components": {
                 "GEM Updater.exe": {"url": "https://example.invalid/updater", "path": "GEM Updater.exe"},
+                "GEM.Updater.exe": {"url": "https://example.invalid/updater", "path": "GEM.Updater.exe"},
                 "assets/readme.txt": {"url": "https://example.invalid/readme", "path": "assets/readme.txt"},
             },
         }
         self.assertEqual([name for name, _ in pc_update.iter_update_entries(manifest)], ["assets/readme.txt"])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            with self.assertRaises(pc_update.UpdateError):
-                pc_update.update_target("asset", {"url": "https://example.invalid/x", "path": "GEM Updater.exe"}, root, root / "runtime")
+            for updater_name in ("GEM Updater.exe", "GEM.Updater.exe"):
+                with self.subTest(updater_name=updater_name), self.assertRaises(pc_update.UpdateError):
+                    pc_update.update_target("asset", {"url": "https://example.invalid/x", "path": updater_name}, root, root / "runtime")
+
+    def test_release_asset_names_use_github_dotted_names(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target, kind = pc_update.update_target("launcher", {"url": "https://example.invalid/launcher.exe"}, root, root / "runtime")
+            self.assertEqual(target, root.resolve() / pc_update.LAUNCHER_EXE_NAME)
+            self.assertEqual(target.name, "Wheely.Remastered.exe")
+            self.assertEqual(kind, "file")
+            self.assertEqual(pc_update.UPDATER_EXE_NAME, "GEM.Updater.exe")
 
     def test_pending_plan_detects_newer_and_repairs_changed_hash(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -394,8 +405,9 @@ class UpdatePlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             manager = updater_mod.UpdateManager(app_dir=root, data_dir=root / "runtime")
-            with self.assertRaises(updater_mod.pc_update.UpdateError):
-                manager._assert_not_self(root / "GEM Updater.exe")
+            for updater_name in ("GEM Updater.exe", "GEM.Updater.exe"):
+                with self.subTest(updater_name=updater_name), self.assertRaises(updater_mod.pc_update.UpdateError):
+                    manager._assert_not_self(root / updater_name)
 
 
 class LauncherHelperTests(unittest.TestCase):

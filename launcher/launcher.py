@@ -522,19 +522,22 @@ class LauncherApp:
         if self.game_process is not None and self.game_process.poll() is None:
             self.set_status("Закройте игру перед установкой обновления", neo_ui.ACCENT)
             return
-        frozen_updater = APP_DIR / "GEM Updater.exe"
+        frozen_updater = APP_DIR / pc_update.UPDATER_EXE_NAME
+        legacy_updater = APP_DIR / pc_update.LEGACY_UPDATER_EXE_NAME
         source_updater = _SOURCE_ROOT / "updater" / "updater.py"
         if frozen_updater.is_file():
             command = [str(frozen_updater)]
+        elif legacy_updater.is_file():
+            command = [str(legacy_updater)]
         elif source_updater.is_file():
             command = [sys.executable, str(source_updater)]
         else:
-            self.set_status("GEM Updater.exe не найден — обновление недоступно", neo_ui.RED)
+            self.set_status("GEM.Updater.exe не найден — обновление недоступно", neo_ui.RED)
             return
         command.extend((
             "--app-dir", str(APP_DIR), "--data-dir", str(DATA_DIR),
             "--launcher-pid", str(os.getpid()),
-            "--launcher-exe", str(APP_DIR / "Wheely Remastered.exe"),
+            "--launcher-exe", str(APP_DIR / pc_update.LAUNCHER_EXE_NAME),
         ))
         self.update_pending = True
         self.refresh_play_state()
@@ -600,10 +603,10 @@ class LauncherApp:
             raise LauncherError(str(exc)) from exc
 
     def update_engine(self, remote: dict, state: dict) -> str:
-        raise LauncherError("Engine updates are mandatory through GEM Updater.exe")
+        raise LauncherError("Engine updates are mandatory through GEM.Updater.exe")
 
     def update_game(self, remote: dict, state: dict) -> str:
-        raise LauncherError("Game updates are mandatory through GEM Updater.exe")
+        raise LauncherError("Game updates are mandatory through GEM.Updater.exe")
 
     def ensure_game_swf(self) -> Path | None:
         current = DATA_DIR / "game" / "game" / "game.swf"

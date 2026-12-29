@@ -11,7 +11,7 @@ wheely2-remaster/
 ├── engine/pc_license.py       # encrypted/authenticated g/s License.grp v1
 ├── launcher/launcher.py       # Neumorphism launcher and continuous license monitor
 ├── launcher/neo_ui.py         # soft-shadow Neumorphism widgets
-├── updater/updater.py         # separate stable GEM Updater.exe
+├── updater/updater.py         # separate stable GEM.Updater.exe
 ├── pc_update.py               # shared safe download/package/update primitives
 ├── gem_native/                # native C SWF/License.grp header foundation
 ├── assets/icons/              # icons generated from the supplied car/GEM images
@@ -29,9 +29,11 @@ python3 -m unittest discover -s tests -v
 python3 engine/gem.py path/to/game.swf
 ```
 
-Для собранной Windows-версии запускается `Wheely Remastered.exe`. Рядом с ней
-должны находиться `GEM.exe`, `GEM Updater.exe` и authenticated `License.grp`.
-Старый `LFG.bin` больше не является лицензией запуска.
+Для собранной Windows-версии запускается `Wheely.Remastered.exe`. Рядом с ней
+должны находиться `GEM.exe`, `GEM.Updater.exe` и authenticated `License.grp`.
+GitHub Release нормализует пробелы в именах assets к точкам; старые файлы с
+пробелами поддерживаются как compatibility fallback при обновлении. Старый
+`LFG.bin` больше не является лицензией запуска.
 
 ## Neumorphism и режимы запуска
 
@@ -57,7 +59,7 @@ SWF ускоряет игровую логику; родной режим Wheely
 
 ## Обновления
 
-Обновления устанавливает только отдельный stable **`GEM Updater.exe`**; он не
+Обновления устанавливает только отдельный stable **`GEM.Updater.exe`**; он не
 обновляет сам себя. Лаунчер не скачивает и не заменяет engine/game/launcher
 самостоятельно.
 
@@ -74,8 +76,8 @@ SWF ускоряет игровую логику; родной режим Wheely
   ссылки; извлечение транзакционное.
 - Загрузки идут во временный файл, проверяются размером и SHA-256, затем
   атомарно заменяются.
-- `GEM Updater.exe` исключен из всех update plan и дополнительно проверяется
-  перед заменой.
+- `GEM.Updater.exe` (и legacy-имя `GEM Updater.exe`) исключены из всех update
+  plan и дополнительно проверяются перед заменой.
 - При старте на Windows используются **DX12 → OpenGL → Vulkan**; последующие
   краши игры не вызывают цикл перезапусков.
 - GEM, launcher и updater собираются с `--windowed`; ядро получает перенаправленный
@@ -96,7 +98,7 @@ C-модуль проверяет License.grp header/size/alphabet и SWF signat
 ## PC-релизы
 
 Тег `v*` запускает Windows workflow: тесты → pinned `gem-engine` `gem-0.6.0` →
-`GEM.exe` → `Wheely Remastered.exe` → `GEM Updater.exe` → GitHub Release.
+`GEM.exe` → `Wheely.Remastered.exe` → `GEM.Updater.exe` → GitHub Release.
 PyInstaller hidden imports включают Pillow Tk backend для Neumorphism.
 
 После сборки обновите `updater/manifest.json` с версиями, URL и SHA-256 всех

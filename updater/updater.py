@@ -3,7 +3,7 @@
 
 This program is intentionally not part of its own update plan.  It updates the
 launcher, engine, game, License.grp, and any additional manifest components,
-while leaving GEM Updater.exe untouched.
+while leaving GEM.Updater.exe untouched.
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ class UpdateManager:
         self.manifest_url = manifest_url
         self.logger = logger or self._file_logger
         self.launcher_pid = int(launcher_pid or 0)
-        self.launcher_exe = Path(launcher_exe).resolve() if launcher_exe else self.app_dir / "Wheely Remastered.exe"
+        self.launcher_exe = Path(launcher_exe).resolve() if launcher_exe else self.app_dir / pc_update.LAUNCHER_EXE_NAME
         self.restart_launcher = restart_launcher
         self.staging = self.data_dir / "updates"
         self.exit_file = self.data_dir / "updater-exit"
@@ -404,7 +404,7 @@ class UpdaterApp:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="GEM Updater.exe", description="Stable Wheely Remastered updater")
+    parser = argparse.ArgumentParser(prog="GEM.Updater.exe", description="Stable Wheely Remastered updater")
     parser.add_argument("--manifest-url", default=pc_update.DEFAULT_MANIFEST_URL)
     parser.add_argument("--app-dir", type=Path, default=DEFAULT_APP_DIR)
     parser.add_argument("--data-dir", type=Path)

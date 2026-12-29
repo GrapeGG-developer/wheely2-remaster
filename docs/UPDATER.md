@@ -1,17 +1,17 @@
 # GEM Updater (stable channel)
 
-`GEM Updater.exe` is a separate, mandatory Windows updater. It does **not**
+`GEM.Updater.exe` is a separate, mandatory Windows updater. It does **not**
 update itself: its executable is excluded from standard entries, component
 entries, and file-list entries, and the installer checks the destination again
-before replacement.
+before replacement. The legacy name `GEM Updater.exe` is rejected as well.
 
 ## Update flow
 
-1. `Wheely Remastered.exe` reads the HTTPS manifest but never installs an update
-   itself.
+1. `Wheely.Remastered.exe` reads the HTTPS manifest but never installs an update
+   itself. Legacy spaced executable names remain a migration fallback.
 2. A pending engine, game, launcher, license, or additional component disables
    the Play button. A failed manifest check also fails closed.
-3. The launcher starts `GEM Updater.exe` with the launcher PID and installation
+3. The launcher starts `GEM.Updater.exe` with the launcher PID and installation
    paths.
 4. The updater downloads and authenticates every pending asset into a staging
    directory before replacing installed components.

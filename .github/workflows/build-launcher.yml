@@ -61,11 +61,11 @@ jobs:
 
       - name: Build Wheely Remastered.exe without a console
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name "Wheely Remastered" --icon "assets\icons\wheely.ico" --paths . --hidden-import PIL._tkinter_finder --hidden-import PIL._imagingtk --add-data "assets\icons;assets\icons" launcher/launcher.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Wheely.Remastered" --icon "assets\icons\wheely.ico" --paths . --hidden-import PIL._tkinter_finder --hidden-import PIL._imagingtk --add-data "assets\icons;assets\icons" launcher/launcher.py
 
       - name: Build stable GEM Updater.exe without a console
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name "GEM Updater" --icon "assets\icons\updater.ico" --paths . --add-data "assets\icons;assets\icons" updater/updater.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "GEM.Updater" --icon "assets\icons\updater.ico" --paths . --add-data "assets\icons;assets\icons" updater/updater.py
 
       - name: Prepare release metadata
         run: |
@@ -79,8 +79,8 @@ jobs:
         with:
           files: |
             dist/GEM.exe
-            dist/Wheely Remastered.exe
-            dist/GEM Updater.exe
+            dist/Wheely.Remastered.exe
+            dist/GEM.Updater.exe
             License.grp
             dist/manifest.json
             dist/W2R_FORMAT.md
