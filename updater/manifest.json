@@ -2,9 +2,9 @@
   "channel": "stable",
   "updated_at": "2026-12-28T00:00:00Z",
   "engine": {
-    "version": "1.6.0",
+    "version": "1.4.0",
     "platform": "windows-x86_64",
-    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v1.6.0/GEM.exe",
+    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v1.4.0/GEM.exe",
     "sha256": ""
   },
   "game": {
