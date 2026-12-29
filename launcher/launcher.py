@@ -371,15 +371,38 @@ class LauncherApp:
         self.license_monitor = pc_license.LicenseMonitor(desired, self._license_changed, interval=3.0)
         self.license_monitor.start()
 
+    def _terminate_game_process(self) -> None:
+        process = self.game_process
+        if process is None or process.poll() is not None:
+            return
+        if os.name == "nt":
+            try:
+                # GEM.exe is a PyInstaller wrapper around the Rust core.  Kill
+                # the whole tree, not only the wrapper, when license enforcement
+                # or launcher shutdown requires it.
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=5,
+                    check=False,
+                )
+                return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        try:
+            process.terminate()
+        except OSError:
+            pass
+
     def _license_changed(self, valid: bool) -> None:
         self.license_ok = bool(valid)
         if not valid and self.game_process is not None and self.game_process.poll() is None:
             # A license revocation/tamper during play takes effect immediately;
             # do not leave an unauthorized game process running.
-            try:
-                self.game_process.terminate()
-            except OSError:
-                pass
+            self._terminate_game_process()
 
         def update() -> None:
             try:
@@ -414,6 +437,10 @@ class LauncherApp:
             pass
 
     def close(self) -> None:
+        self._closing_for_update = True
+        # The continuous monitor belongs to the launcher.  Do not leave an
+        # unchecked game/core tree running after the launcher is closed.
+        self._terminate_game_process()
         self.license_monitor.stop()
         try:
             self.root.destroy()
@@ -708,7 +735,9 @@ class LauncherApp:
             self._bootstrap_lock.release()
 
     def save_auto_launch(self) -> None:
-        state = self.state if self.state else load_state()
+        # Merge with the latest on-disk state so an updater's component hashes
+        # cannot be overwritten by a stale in-memory launcher state.
+        state = load_state()
         state["auto_launch"] = self.auto_launch.get()
         self.state = state
         try:

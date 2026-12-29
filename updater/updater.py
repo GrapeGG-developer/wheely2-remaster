@@ -294,7 +294,16 @@ class UpdateManager:
 
         if launcher_item is not None:
             stage = next(stage for item, stage in staged if item is launcher_item)
-            self._install_launcher(stage)
+            launcher_was_running = bool(self.launcher_pid and process_exists(self.launcher_pid))
+            try:
+                self._install_launcher(stage)
+            except Exception:
+                # If the old launcher had to close and installation failed,
+                # bring back an existing executable instead of leaving the user
+                # with only an error window.
+                if launcher_was_running and not process_exists(self.launcher_pid) and self.launcher_exe.exists():
+                    self._restart_launcher()
+                raise
             pc_update.record_installed(self.state, "launcher", launcher_item["entry"])
             pc_update.save_state(self.state, self.data_dir)
             # Restart only after the new version is recorded, so the new
