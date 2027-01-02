@@ -9,11 +9,11 @@
     "size": 21258731
   },
   "game": {
-    "version": "0.2.0",
-    "format": "w2r",
-    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v1.1.0/wheely2-0.2.0.w2r",
-    "sha256": "a9cc6e08229755bfb4b9de42d55c329356a87152a1d78d2b24041b2229746efc",
-    "size": 8538259
+    "version": "2.0.0",
+    "format": "swf",
+    "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v2.0.0/wheely-21-full-mod.swf",
+    "sha256": "10a787f52fdcc4bde3c3babea5d90d47aad265461553403d5ffcf789ad083763",
+    "size": 8659103
   },
   "launcher": {
     "version": "1.7.0",
@@ -39,13 +39,6 @@
     "self_update": false
   },
   "components": {
-    "W2R_FORMAT.md": {
-      "version": "1.7.0",
-      "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v1.7.0/W2R_FORMAT.md",
-      "sha256": "46dd74dad65643901ce89694529e09cea3e39e1875719ccd594d2ed307151e9e",
-      "size": 1982,
-      "path": "W2R_FORMAT.md"
-    },
     "FLASH_FORMAT.md": {
       "version": "1.7.0",
       "url": "https://github.com/GrapeGG-developer/wheely2-remaster/releases/download/v1.7.0/FLASH_FORMAT.md",

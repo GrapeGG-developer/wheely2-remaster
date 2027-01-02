@@ -33,8 +33,9 @@ draft.
    directory before replacing installed components. Package paths, duplicate or
    overlapping targets, CRC failures, and updater executables in generic packages are
    rejected during staging.
-5. W2R/Flash packages are checked against every payload hash and extracted with
-   traversal/symlink protection. `License.grp` is additionally authenticated as
+5. FLASH packages are checked against every payload hash and extracted with
+   traversal/symlink protection. Game updates use a verified SWF asset; W2R is
+   no longer supported. `License.grp` is additionally authenticated as
    an exact 47 MiB g/s container.
 6. If the launcher itself is being updated, the updater asks it to close, waits
    for the executable handle to be released, installs the new launcher, and
@@ -92,10 +93,11 @@ the executables. It writes `dist/manifest.json` with actual asset URLs, sizes,
 and SHA-256 values; it never overwrites the published `updater/manifest.json`.
 The release uploads that file as `manifest.json`, and clients discover it through
 `releases/latest/download/manifest.json`. The prepared 2.0.0 tag build explicitly enables self-update only after the new
-updater hash has been calculated. This PC workflow does not build a new W2R, so
-`--allow-published-game` explicitly retains the existing published game entry.
-If 2.0.0 is meant to include a new game package, supply `--game-package` with a
-real W2R in `dist` and add that asset to the release files instead.
+updater hash has been calculated. This PC workflow does not build a new SWF, so
+`--allow-published-game` explicitly retains the existing published SWF entry.
+If 2.0.0 is meant to include a new full-mod game file, supply `--game-swf` with
+a real SWF in `dist` and add that asset to the release files instead. W2R is not
+accepted by the updater or release preparation.
 
 ## Logs and diagnostics
 

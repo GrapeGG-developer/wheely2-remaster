@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GEM Engine entrypoint.
 
-Validates the encrypted 47 MiB License.grp file, unpacks W2R/Flash containers
+Validates the encrypted 47 MiB License.grp file and unpacks Flash containers
 safely, and starts the native GEM core without creating a console window.  The
 core output is collected so startup graphics failures can be reported safely.
 """
@@ -145,13 +145,6 @@ def _verify_manifest_entry(archive: zipfile.ZipFile, manifest: dict, entry: str)
         raise GemError(str(exc)) from exc
 
 
-def unpack_w2r(package: Path, destination: Path) -> Path:
-    try:
-        return pc_update.extract_w2r_package(package, destination)
-    except pc_update.UpdateError as exc:
-        raise GemError(str(exc)) from exc
-
-
 def unpack_flash(package: Path, destination: Path) -> tuple[Path, dict]:
     try:
         return pc_update.extract_flash_package(package, destination)
@@ -239,7 +232,7 @@ def _run_core(core: Path, target: Path, backend: str, extra_args: list[str], cwd
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="GEM.exe", description="GEM Engine game launcher")
-    parser.add_argument("target", type=Path, help="game.swf, game.w2r, or game.flash")
+    parser.add_argument("target", type=Path, help="game.swf or game.flash (W2R is no longer supported)")
     parser.add_argument("--graphics", choices=("auto", "dx12", "gl", "vulkan"), default="auto")
     parser.add_argument("--mode", choices=("legacy_swf", "flash_ultra"), default="legacy_swf")
     return parser
@@ -262,9 +255,8 @@ def main(argv: list[str] | None = None) -> int:
         display_args: list[str] = []
         suffix = target.suffix.lower()
         if suffix == ".w2r":
-            game_dir = base / "runtime" / "game"
-            target = unpack_w2r(target, game_dir)
-        elif suffix == ".flash":
+            raise GemError("W2R support has been removed; use a .swf or .flash file")
+        if suffix == ".flash":
             flash_dir = base / "runtime" / "flash"
             target, manifest = unpack_flash(target, flash_dir)
             if args.mode == "flash_ultra":

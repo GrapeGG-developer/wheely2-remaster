@@ -28,7 +28,6 @@ def load_module(name: str, relative: str):
 gem = load_module("gem_under_test", "engine/gem.py")
 launcher = load_module("launcher_under_test", "launcher/launcher.py")
 swf_mod = load_module("swf_mod_under_test", "tools/swf_mod.py")
-pack_w2r = load_module("pack_w2r_under_test", "tools/pack_w2r.py")
 flash_converter = load_module("flash_converter_under_test", "tools/swf_to_flash.py")
 pc_license = load_module("pc_license_under_test", "engine/pc_license.py")
 pc_update = load_module("pc_update_under_test", "pc_update.py")
@@ -75,16 +74,14 @@ class LicenseTests(unittest.TestCase):
 
 
 class PackageTests(unittest.TestCase):
-    def test_w2r_round_trip_verifies_payload(self) -> None:
+    def test_w2r_game_update_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = root / "input.swf"
-            package = root / "game.w2r"
-            source.write_bytes(synthetic_swf())
-            pack_w2r.pack(source, package, "1.0.0", "1.0.0", 35)
-            destination = root / "unpacked"
-            entry = gem.unpack_w2r(package, destination)
-            self.assertEqual(entry.read_bytes(), source.read_bytes())
+            with self.assertRaises(pc_update.UpdateError):
+                pc_update.update_target(
+                    "game", {"url": "https://example.invalid/game.w2r"},
+                    root, root / "runtime",
+                )
 
     def test_zip_traversal_is_rejected_without_replacing_existing_files(self) -> None:
         for module, error_type in ((gem, gem.GemError), (launcher, launcher.LauncherError)):
@@ -188,40 +185,40 @@ class PackageTests(unittest.TestCase):
                 else:
                     self.assertFalse(destination.exists())
 
-    def test_damaged_w2r_does_not_replace_current_game(self) -> None:
+    def test_damaged_flash_does_not_replace_current_game(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            package = root / "bad.w2r"
+            package = root / "bad.flash"
             package.write_bytes(b"not a zip")
             destination = root / "game"
             destination.mkdir()
             (destination / "keep.txt").write_text("keep", encoding="utf-8")
             with self.assertRaises(gem.GemError):
-                gem.unpack_w2r(package, destination)
+                gem.unpack_flash(package, destination)
             self.assertTrue((destination / "keep.txt").exists())
 
-    def test_invalid_w2r_payload_does_not_replace_current_game(self) -> None:
+    def test_invalid_flash_payload_does_not_replace_current_game(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             payload = b"not a swf"
             manifest = {
-                "format": "w2r",
-                "entry": "game/game.swf",
-                "files": {"game/game.swf": {
+                "format": "flash",
+                "entry": "core/game.swf",
+                "files": {"core/game.swf": {
                     "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
                 }},
             }
-            package = root / "invalid-payload.w2r"
+            package = root / "invalid-payload.flash"
             with zipfile.ZipFile(package, "w") as archive:
-                archive.writestr("manifest.json", json.dumps(manifest))
-                archive.writestr("game/game.swf", payload)
+                archive.writestr("gem.json", json.dumps(manifest))
+                archive.writestr("core/game.swf", payload)
             destination = root / "game"
             destination.mkdir()
             (destination / "keep.txt").write_text("keep", encoding="utf-8")
             with self.assertRaises(pc_update.UpdateError):
-                pc_update.extract_w2r_package(package, destination)
+                pc_update.extract_flash_package(package, destination)
             self.assertEqual((destination / "keep.txt").read_text(encoding="utf-8"), "keep")
-            self.assertFalse((destination / "game" / "game.swf").exists())
+            self.assertFalse((destination / "core" / "game.swf").exists())
 
     def test_flash_entry_is_verified_and_unpacked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -243,12 +240,12 @@ class PackageTests(unittest.TestCase):
     def test_malformed_files_table_is_a_readable_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            package = root / "bad.w2r"
+            package = root / "bad.flash"
             with zipfile.ZipFile(package, "w") as archive:
-                archive.writestr("manifest.json", json.dumps({"format": "w2r", "entry": "game/game.swf", "files": []}))
-                archive.writestr("game/game.swf", synthetic_swf())
+                archive.writestr("gem.json", json.dumps({"format": "flash", "entry": "core/game.swf", "files": []}))
+                archive.writestr("core/game.swf", synthetic_swf())
             with self.assertRaises(gem.GemError):
-                gem.unpack_w2r(package, root / "unpacked")
+                gem.unpack_flash(package, root / "unpacked")
 
 
 class ReleasePreparationTests(unittest.TestCase):
@@ -259,7 +256,6 @@ class ReleasePreparationTests(unittest.TestCase):
             "GEM.exe": b"new engine",
             "Wheely.Remastered.exe": b"new launcher",
             "GEM.Updater.exe": b"new updater",
-            "W2R_FORMAT.md": b"w2r docs",
             "FLASH_FORMAT.md": b"flash docs",
         }.items():
             (dist / name).write_bytes(data)
@@ -288,21 +284,20 @@ class ReleasePreparationTests(unittest.TestCase):
             with self.assertRaises(release_prep.ReleasePreparationError):
                 release_prep.generate_manifest(template, dist, license_path, "v2.0.0")
 
-    def test_manifest_hashes_a_real_game_package(self) -> None:
+    def test_manifest_hashes_a_real_game_swf(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             dist, license_path, template = self.make_assets(root)
-            source = root / "input.swf"
-            source.write_bytes(synthetic_swf())
-            package = dist / "wheely2-2.0.0.w2r"
-            pack_w2r.pack(source, package, "2.0.0", "0.6.0", 35)
+            package = dist / "wheely-21-full-mod.swf"
+            package.write_bytes(synthetic_swf())
             manifest = release_prep.generate_manifest(
-                template, dist, license_path, "v2.0.0", game_package=package,
+                template, dist, license_path, "v2.0.0", game_swf=package,
                 updated_at="2026-01-01T00:00:00Z",
             )
             self.assertEqual(manifest["game"]["version"], "2.0.0")
+            self.assertEqual(manifest["game"]["format"], "swf")
             self.assertEqual(manifest["game"]["sha256"], hashlib.sha256(package.read_bytes()).hexdigest())
-            self.assertTrue(manifest["game"]["url"].endswith("/v2.0.0/wheely2-2.0.0.w2r"))
+            self.assertTrue(manifest["game"]["url"].endswith("/v2.0.0/wheely-21-full-mod.swf"))
 
 
 class SwfTests(unittest.TestCase):
@@ -464,6 +459,37 @@ class LaunchTests(unittest.TestCase):
                 mock.patch.object(gem.sys, "executable", str(executable)),
             ):
                 self.assertEqual(gem.app_dir(), root.resolve())
+
+
+class FlashSelectionTests(unittest.TestCase):
+    def test_existing_flash_is_reused_only_when_embedded_swf_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            selected = root / "selected.swf"
+            selected.write_bytes(synthetic_swf(body=b"current game"))
+            package = root / "wheely2.flash"
+
+            app = object.__new__(launcher.LauncherApp)
+            app.swf_path = selected
+            app.log = mock.Mock()
+            with (
+                mock.patch.object(launcher, "DATA_DIR", root / "runtime"),
+                mock.patch.object(launcher, "APP_DIR", root),
+            ):
+                installed = app.ensure_flash_package()
+                self.assertEqual(installed, root / "runtime" / "game" / "wheely2.flash")
+                self.assertTrue(launcher.flash_package_matches_swf(installed, selected))
+
+                # A valid old container must not outlive the updated SWF.
+                selected.write_bytes(synthetic_swf(body=b"new game"))
+                rebuilt = app.ensure_flash_package()
+                self.assertTrue(launcher.flash_package_matches_swf(rebuilt, selected))
+                self.assertFalse(launcher.flash_package_matches_swf(rebuilt, root / "missing.swf"))
+
+                # A damaged container is ignored, not trusted by ZIP validity.
+                rebuilt.write_bytes(b"damaged")
+                repaired = app.ensure_flash_package()
+                self.assertTrue(launcher.flash_package_matches_swf(repaired, selected))
 
 
 class LaunchGuardTests(unittest.TestCase):
@@ -647,18 +673,20 @@ class UpdatePlanTests(unittest.TestCase):
             target.write_bytes(b"tampered")
             self.assertEqual(pc_update.find_pending_updates({"engine": entry}, root, data, state)[0]["reason"], "changed")
 
-    def test_game_package_payload_tampering_is_pending(self) -> None:
+    def test_game_swf_tampering_is_pending(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             data = root / "runtime"
             game_swf = data / "game" / "game" / "game.swf"
             game_swf.parent.mkdir(parents=True)
             game_swf.write_bytes(synthetic_swf())
-            package_hash = hashlib.sha256(b"package").hexdigest()
-            payload_hash = hashlib.sha256(game_swf.read_bytes()).hexdigest()
-            entry = {"version": "1.0.0", "url": "https://example.invalid/game.w2r", "sha256": package_hash}
-            state = {"game_version": "1.0.0"}
-            pc_update.record_installed(state, "game", entry, payload_sha256=payload_hash)
+            entry = {
+                "version": "1.0.0",
+                "url": "https://example.invalid/game.swf",
+                "sha256": hashlib.sha256(game_swf.read_bytes()).hexdigest(),
+            }
+            state = {}
+            pc_update.record_installed(state, "game", entry)
             manifest = {"game": entry}
             self.assertEqual(pc_update.find_pending_updates(manifest, root, data, state), [])
             game_swf.write_bytes(synthetic_swf(body=b"different"))

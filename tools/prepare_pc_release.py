@@ -3,8 +3,8 @@
 
 The published ``updater/manifest.json`` is only a template.  This tool never
 writes it and never copies an old executable hash into a new release.  A game
-package is either supplied as a real W2R in ``--dist`` or explicitly retained
-with ``--allow-published-game``.
+SWF is either supplied as a real file in ``--dist`` or explicitly retained
+with ``--allow-published-game``.  W2R game packages are not supported.
 """
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import re
 import sys
 import tempfile
 import urllib.parse
-import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -90,6 +89,11 @@ def _published_game_entry(template: dict) -> dict:
     size = entry.get("size")
     if not isinstance(url, str) or urllib.parse.urlparse(url).scheme.lower() != "https":
         raise ReleasePreparationError("Published game entry requires an HTTPS URL")
+    url_path = urllib.parse.urlparse(url).path.lower()
+    if url_path.endswith(".w2r") or entry.get("format") == "w2r":
+        raise ReleasePreparationError("W2R game entries are no longer supported")
+    if not url_path.endswith(".swf") or entry.get("format", "swf") != "swf":
+        raise ReleasePreparationError("Published game entry must be a SWF asset")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
         raise ReleasePreparationError("Published game entry has an invalid SHA-256")
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
@@ -97,21 +101,12 @@ def _published_game_entry(template: dict) -> dict:
     return entry
 
 
-def _game_package_entry(package: Path, tag: str, repo: str) -> dict:
-    package = Path(package)
-    try:
-        with zipfile.ZipFile(package, "r") as archive:
-            descriptor = json.loads(archive.read("manifest.json").decode("utf-8"))
-        if not isinstance(descriptor, dict) or descriptor.get("format") != "w2r":
-            raise ReleasePreparationError("Game package is not a W2R package")
-        package_version = str(descriptor.get("version", "0.0.0"))
-        # Validate every payload hash and the SWF before publishing its hash.
-        with tempfile.TemporaryDirectory(prefix="pc-release-game-") as temporary:
-            pc_update.extract_w2r_package(package, Path(temporary) / "unpacked")
-    except (OSError, KeyError, UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile, pc_update.UpdateError) as exc:
-        raise ReleasePreparationError(f"Invalid game package: {package}") from exc
-    entry = _asset_entry(package, tag, package_version, repo)
-    entry["format"] = "w2r"
+def _game_swf_entry(swf: Path, tag: str, repo: str, version: str) -> dict:
+    swf = Path(swf)
+    if swf.suffix.lower() != ".swf" or not pc_update.valid_swf(swf):
+        raise ReleasePreparationError(f"Game file is not a valid SWF: {swf}")
+    entry = _asset_entry(swf, tag, version, repo)
+    entry["format"] = "swf"
     return entry
 
 
@@ -122,7 +117,7 @@ def generate_manifest(
     tag: str,
     *,
     repo: str | None = None,
-    game_package: Path | None = None,
+    game_swf: Path | None = None,
     allow_published_game: bool = False,
     enable_self_update: bool = False,
     updated_at: str | None = None,
@@ -130,24 +125,24 @@ def generate_manifest(
     """Build a new manifest without modifying ``template`` or published files."""
     if not isinstance(template, dict):
         raise ReleasePreparationError("Manifest template must be an object")
-    if game_package is not None and allow_published_game:
-        raise ReleasePreparationError("Choose either --game-package or --allow-published-game")
+    if game_swf is not None and allow_published_game:
+        raise ReleasePreparationError("Choose either --game-swf or --allow-published-game")
     version = _version_from_tag(tag)
     dist = Path(dist)
     repo = repo or _repo_from_template(template)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ReleasePreparationError(f"Invalid repository: {repo!r}")
 
-    if game_package is not None:
-        package = Path(game_package)
-        if package.parent != dist:
-            raise ReleasePreparationError("Game package must already be inside --dist")
-        game = _game_package_entry(package, tag, repo)
+    if game_swf is not None:
+        swf = Path(game_swf)
+        if swf.parent != dist:
+            raise ReleasePreparationError("Game SWF must already be inside --dist")
+        game = _game_swf_entry(swf, tag, repo, version)
     elif allow_published_game:
         game = _published_game_entry(template)
     else:
         raise ReleasePreparationError(
-            "Provide --game-package with a real W2R or explicitly --allow-published-game"
+            "Provide --game-swf with a real SWF or explicitly --allow-published-game"
         )
 
     components: dict[str, dict] = {}
@@ -219,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=Path("dist/manifest.json"))
     parser.add_argument("--repo", help="GitHub owner/repository; inferred from the template by default")
     game_group = parser.add_mutually_exclusive_group()
-    game_group.add_argument("--game-package", type=Path, help="Real W2R already present in --dist")
+    game_group.add_argument("--game-swf", type=Path, help="Real SWF already present in --dist")
     game_group.add_argument("--allow-published-game", action="store_true", help="Explicitly retain the published game entry")
     parser.add_argument("--enable-self-update", action="store_true", help="Explicitly enable updater self-update in the generated manifest")
     args = parser.parse_args(argv)
@@ -233,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
             args.license,
             args.tag,
             repo=args.repo,
-            game_package=args.game_package,
+            game_swf=args.game_swf,
             allow_published_game=args.allow_published_game,
             enable_self_update=args.enable_self_update,
         )

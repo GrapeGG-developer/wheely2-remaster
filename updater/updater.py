@@ -548,9 +548,6 @@ class UpdateManager:
                 expected_size = pc_license.LICENSE_SIZE
             if not pc_license.verify_license(stage, expected_size=expected_size):
                 raise pc_update.UpdateError("Downloaded License.grp failed authentication")
-        elif kind == "game-package":
-            # Validate before touching the installed game.
-            pc_update.extract_w2r_package(stage, self.staging / f"{name}-package")
         elif name == "game" and str(stage).lower().endswith(".swf"):
             if not pc_update.valid_swf(stage):
                 raise pc_update.UpdateError("Downloaded game is not a valid SWF")
@@ -640,7 +637,7 @@ class UpdateManager:
         self._assert_not_self(target)
         kind = item["kind"]
         name = item["name"]
-        if kind in ("engine-package", "game-package"):
+        if kind == "engine-package":
             # A downloaded stage is not trusted merely because it was checked
             # earlier.  Recheck its outer hash immediately before extraction.
             stage = _reject_symlink_aliases(Path(stage))
@@ -653,28 +650,19 @@ class UpdateManager:
                 raise pc_update.UpdateError(f"Staged package failed its SHA-256 check: {name}")
 
             def committed(installed_target: Path) -> None:
-                payload_hash = None
-                if kind == "game-package":
-                    payload_hash = pc_update.sha256_file(pc_update.data_game_swf(installed_target))
-                else:
-                    candidates = pc_update.engine_payload_candidates(installed_target)
-                    if not candidates:
-                        raise pc_update.UpdateError("Installed engine package has no executable core")
-                    payload_hash = pc_update.sha256_file(candidates[0])
+                candidates = pc_update.engine_payload_candidates(installed_target)
+                if not candidates:
+                    raise pc_update.UpdateError("Installed engine package has no executable core")
+                payload_hash = pc_update.sha256_file(candidates[0])
                 if on_installed is not None:
                     on_installed(payload_hash)
 
-            if kind == "game-package":
-                pc_update.extract_w2r_package(
-                    stage, target, on_committed=committed if on_installed is not None else None,
-                )
-            else:
-                pc_update.extract_zip_safely(
-                    stage,
-                    target,
-                    prepare=self._prepare_engine_package,
-                    on_committed=committed if on_installed is not None else None,
-                )
+            pc_update.extract_zip_safely(
+                stage,
+                target,
+                prepare=self._prepare_engine_package,
+                on_committed=committed if on_installed is not None else None,
+            )
         else:
             file_callback = None
             if on_installed is not None:
@@ -870,9 +858,7 @@ class UpdateManager:
             if not package_state_recorded[0]:
                 # Compatibility for private-installer mocks/legacy callers.
                 payload_hash = None
-                if item["name"] == "game" and item["kind"] == "game-package":
-                    payload_hash = pc_update.sha256_file(pc_update.data_game_swf(item["target"]))
-                elif item["name"] == "engine" and item["kind"] == "engine-package":
+                if item["name"] == "engine" and item["kind"] == "engine-package":
                     candidates = pc_update.engine_payload_candidates(item["target"])
                     if candidates:
                         payload_hash = pc_update.sha256_file(candidates[0])

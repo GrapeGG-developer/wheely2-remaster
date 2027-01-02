@@ -180,16 +180,6 @@ def extract_zip_safely(archive_path: Path, destination: Path) -> None:
         raise LauncherError(str(exc)) from exc
 
 
-def _package_manifest(archive: zipfile.ZipFile, name: str = "manifest.json") -> dict:
-    try:
-        value = json.loads(archive.read(name).decode("utf-8"))
-    except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise LauncherError(f"Invalid {name} in package") from exc
-    if not isinstance(value, dict):
-        raise LauncherError(f"Invalid {name} in package")
-    return value
-
-
 def _verify_package_entry(archive: zipfile.ZipFile, manifest: dict, entry: str) -> None:
     """Compatibility wrapper; package authentication lives in pc_update."""
     try:
@@ -198,24 +188,29 @@ def _verify_package_entry(archive: zipfile.ZipFile, manifest: dict, entry: str) 
         raise LauncherError(str(exc)) from exc
 
 
-def extract_w2r_package(package: Path, destination: Path) -> Path:
-    try:
-        return pc_update.extract_w2r_package(package, destination)
-    except pc_update.UpdateError as exc:
-        raise LauncherError(str(exc)) from exc
-
-
 def valid_flash_package(package: Path) -> bool:
     return pc_update.valid_flash_package(package)
 
 
-def package_version(package: Path) -> tuple[int, ...]:
+def flash_package_matches_swf(package: Path, swf: Path) -> bool:
+    """Check that a verified Flash container contains exactly this SWF."""
+    if not valid_flash_package(package) or not valid_swf(swf):
+        return False
     try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _package_manifest(archive)
-            return version_key(manifest.get("version", "0"))
-    except (OSError, zipfile.BadZipFile, LauncherError):
-        return (0,)
+        with zipfile.ZipFile(package) as archive:
+            manifest = json.loads(archive.read("gem.json").decode("utf-8"))
+            if not isinstance(manifest, dict):
+                return False
+            entry = manifest.get("entry", "core/game.swf")
+            if not isinstance(entry, str):
+                return False
+            payload = archive.read(entry)
+        return hmac.compare_digest(
+            hashlib.sha256(payload).hexdigest(), sha256_file(swf)
+        )
+    except (OSError, KeyError, ValueError, TypeError, AttributeError,
+            zipfile.BadZipFile, UnicodeDecodeError, RuntimeError, NotImplementedError):
+        return False
 
 
 class LauncherApp:
@@ -595,28 +590,21 @@ class LauncherApp:
         current = DATA_DIR / "game" / "game" / "game.swf"
         if valid_swf(current):
             return current
-        packages = list(APP_DIR.glob("*.w2r")) + list((DATA_DIR / "downloads").glob("*.w2r"))
-        for package in sorted(packages, key=package_version, reverse=True):
-            try:
-                self.log(f"[game] Unpacking local package: {package.name}")
-                extracted = extract_w2r_package(package, DATA_DIR / "game")
-                if valid_swf(extracted):
-                    return extracted
-            except (LauncherError, OSError) as exc:
-                self.log(f"[game] Skipped invalid package {package.name}: {exc}")
-        for candidate in (APP_DIR / "game.swf", APP_DIR / "wheely-21.swf"):
+        for candidate in (APP_DIR / "game.swf", APP_DIR / "wheely-21.swf", APP_DIR / "wheely-21-full-mod.swf"):
             if valid_swf(candidate):
                 return candidate
         return None
 
     def ensure_flash_package(self) -> Path | None:
-        for candidate in (DATA_DIR / "game" / "wheely2.flash", APP_DIR / "wheely2.flash", DATA_DIR / "downloads" / "game.flash"):
-            if valid_flash_package(candidate):
-                return candidate
         swf = self.swf_path
         if swf is None or not valid_swf(swf):
             return None
-        # Build a real GEM container locally when no downloadable Flash package
+        # A valid ZIP can still contain an older game.  Never reuse a container
+        # unless its embedded SWF is byte-identical to the selected game SWF.
+        for candidate in (DATA_DIR / "game" / "wheely2.flash", APP_DIR / "wheely2.flash", DATA_DIR / "downloads" / "game.flash"):
+            if flash_package_matches_swf(candidate, swf):
+                return candidate
+        # Build a real GEM container locally when no matching Flash package
         # is installed.  Keep native 35 FPS timing; 60 FPS is only a render hint.
         target = DATA_DIR / "game" / "wheely2.flash"
         target.parent.mkdir(parents=True, exist_ok=True)

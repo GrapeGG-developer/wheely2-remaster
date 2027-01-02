@@ -7,7 +7,7 @@ PC-версия ремастера классической Flash-игры **Whe
 
 ```text
 wheely2-remaster/
-├── engine/gem.py              # GEM.exe: License.grp, W2R/.flash, graphics fallback
+├── engine/gem.py              # GEM.exe: License.grp, SWF/.flash, graphics fallback
 ├── engine/pc_license.py       # encrypted/authenticated g/s License.grp v1
 ├── launcher/launcher.py       # Neumorphism launcher and continuous license monitor
 ├── launcher/neo_ui.py         # soft-shadow Neumorphism widgets
@@ -15,7 +15,7 @@ wheely2-remaster/
 ├── pc_update.py               # shared safe download/package/update primitives
 ├── gem_native/                # native C SWF/License.grp header foundation
 ├── assets/icons/              # icons generated from the supplied car/GEM images
-├── tools/                     # SWF, W2R, icon and license utilities
+├── tools/                     # SWF, Flash, icon and license utilities
 ├── mods/ overrides/ levels/   # optional game content and overrides
 ├── tests/test_pc.py           # PC regression tests
 ├── updater/manifest.json      # engine/game/launcher/license update manifest
@@ -75,8 +75,9 @@ manifest через `releases/latest/download/manifest.json`, а raw template н
 
 ## Безопасность пакетов и обновлений
 
-- W2R/.flash архивы проверяются по манифесту, размеру и SHA-256 **каждого**
-  payload-файла; неподписанные extra-файлы отклоняются.
+- FLASH-архивы проверяются по манифесту, размеру и SHA-256 **каждого**
+  payload-файла; неподписанные extra-файлы отклоняются. W2R больше не поддерживается:
+  game-обновления используют SWF, а FLASH — прямой запуск контейнера.
 - Распаковка ZIP отклоняет абсолютные пути, `..`, пути с дисками и символические
   ссылки; извлечение транзакционное.
 - Загрузки идут во временный файл, проверяются размером и SHA-256, затем
@@ -113,9 +114,10 @@ Release preparation generates `dist/manifest.json` from the actual built files:
 URLs, sizes and SHA-256 values are calculated after the Windows build. The
 published `updater/manifest.json` is not edited by this workflow. The generated
 file is uploaded as the release's `manifest.json` asset for the latest-release
-URL. An unchanged published game package may be retained explicitly; a new 2.0.0 W2R package needs
-its own real asset, size and SHA-256. Publication or overwriting a release still
-requires separate approval; a local draft is not release approval.
+URL. An unchanged published SWF game entry may be retained explicitly; a new
+full-mod SWF needs its own real asset, size and SHA-256. W2R is not a supported
+release format. Publication or overwriting a release still requires separate
+approval; a local draft is not release approval.
 
 **Миграция:** пользователям старого `LFG.bin` release нужно один раз заменить
 полный PC-бандл на новую версию, поскольку новый launch path намеренно не

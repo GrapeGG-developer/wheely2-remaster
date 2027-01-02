@@ -394,35 +394,6 @@ def _verify_all_package_files(archive: zipfile.ZipFile, manifest: dict) -> None:
         raise UpdateError("Package contains files missing from its manifest")
 
 
-def extract_w2r_package(package: Path, destination: Path, *, on_committed=None) -> Path:
-    try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _read_package_manifest(archive, "manifest.json")
-            if manifest.get("format") != "w2r":
-                raise UpdateError("Not a W2R package")
-            entry = manifest.get("entry", "game/game.swf")
-            if not isinstance(entry, str):
-                raise UpdateError("Invalid W2R entry")
-            entry_path = safe_relative_path(entry)
-            _verify_all_package_files(archive, manifest)
-            _verify_package_entry(archive, manifest, entry)
-            payload = archive.read(entry)
-            if payload[:3] not in (b"FWS", b"CWS", b"ZWS"):
-                raise UpdateError("Downloaded W2R entry is not a valid SWF")
-    except zipfile.BadZipFile as exc:
-        raise UpdateError(f"Damaged W2R package: {package.name}") from exc
-    def prepare(temporary: Path) -> None:
-        candidate = temporary.joinpath(*entry_path.parts)
-        if not valid_swf(candidate):
-            raise UpdateError("Downloaded W2R entry is not a valid SWF")
-
-    extract_zip_safely(package, destination, prepare=prepare, on_committed=on_committed)
-    result = destination.joinpath(*entry_path.parts)
-    if not valid_swf(result):
-        raise UpdateError("Downloaded W2R entry is not a valid SWF")
-    return result
-
-
 def extract_flash_package(package: Path, destination: Path, *, on_committed=None) -> tuple[Path, dict]:
     try:
         with zipfile.ZipFile(package, "r") as archive:
@@ -466,15 +437,6 @@ def valid_flash_package(package: Path) -> bool:
             return archive.read(entry)[:3] in (b"FWS", b"CWS", b"ZWS")
     except (OSError, zipfile.BadZipFile, UpdateError):
         return False
-
-
-def package_version(package: Path) -> tuple[int, ...]:
-    try:
-        with zipfile.ZipFile(package, "r") as archive:
-            manifest = _read_package_manifest(archive, "manifest.json")
-            return version_key(manifest.get("version", "0"))
-    except (OSError, zipfile.BadZipFile, UpdateError):
-        return (0,)
 
 
 def _check_response_https(response) -> None:
@@ -706,7 +668,9 @@ def update_target(
     if name == "game":
         if url_path.endswith(".swf"):
             return _confined_path(data_dir, Path("game") / "game" / "game.swf"), "file"
-        return _confined_path(data_dir, Path("game")), "game-package"
+        if url_path.endswith(".w2r"):
+            raise UpdateError("W2R game packages are no longer supported; use a SWF asset")
+        raise UpdateError("Game updates require a .swf asset")
     relative = safe_relative_path(entry.get("path") or name)
     if _updater_path(relative):
         raise UpdateError("A generic component cannot replace the updater")
@@ -815,19 +779,6 @@ def _installed_matches(name: str, target: Path, kind: str, entry: dict, state: d
     component = _component_state(state, name)
     if kind == "file":
         return _file_matches(target, entry, name)
-    if name == "game":
-        # The original package is not necessarily retained after extraction.
-        # Compare the recorded package hash with this exact manifest entry;
-        # a valid SWF alone must not hide a tampered or older installation.
-        expected = str(entry.get("sha256", "")).lower()
-        recorded = str(component.get("sha256", "")).lower()
-        payload = component.get("payload_sha256")
-        game_swf = data_game_swf(target)
-        payload_matches = bool(
-            payload and valid_swf(game_swf)
-            and hmac.compare_digest(sha256_file(game_swf).lower(), str(payload).lower())
-        )
-        return bool(expected and recorded and hmac.compare_digest(recorded, expected)) and payload_matches
     if name == "engine":
         candidates = engine_payload_candidates(target)
         expected = str(entry.get("sha256", "")).lower()
@@ -842,10 +793,6 @@ def _installed_matches(name: str, target: Path, kind: str, entry: dict, state: d
                     break
         return any(candidate.is_file() and candidate.stat().st_size > 0 for candidate in candidates) and hashes_match and payload_matches
     return target.exists()
-
-
-def data_game_swf(game_dir: Path) -> Path:
-    return Path(game_dir) / "game" / "game.swf"
 
 
 def find_pending_updates(manifest: dict, app_dir: Path, data_dir: Path, state: dict) -> list[dict]:
